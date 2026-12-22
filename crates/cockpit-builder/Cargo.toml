@@ -1,6 +1,7 @@
 [package]
 name = "cockpit-builder"
 version.workspace = true
+license = "MIT"
 edition.workspace = true
 
 [dependencies]

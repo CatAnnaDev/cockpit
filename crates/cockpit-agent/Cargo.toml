@@ -1,6 +1,7 @@
 [package]
 name = "cockpit-agent"
 version.workspace = true
+license = "MIT"
 edition.workspace = true
 
 [[bin]]

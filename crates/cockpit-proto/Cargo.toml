@@ -1,6 +1,7 @@
 [package]
 name = "cockpit-proto"
 version.workspace = true
+license = "MIT"
 edition.workspace = true
 
 [dependencies]
