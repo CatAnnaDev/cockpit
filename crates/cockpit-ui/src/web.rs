@@ -6,23 +6,13 @@ use crate::font::Face;
 use crate::media::{draw_playback, draw_progress, wrap};
 use crate::slider::{Slider, SliderTouch};
 use crate::system::percent;
-use crate::theme::{AMBER, MUTED, PANEL, PRESSED, RAISED, RED, TEAL, TEXT};
+use crate::theme::{Palette, RED};
 
-const PLAYER: Rect = Rect::new(14.0, 42.0, 436.0, 358.0);
-const TABS: Rect = Rect::new(458.0, 42.0, 264.0, 358.0);
-const LEFT: f32 = 28.0;
-const WIDTH: f32 = 408.0;
-const PROGRESS: Rect = Rect::new(LEFT, 144.0, WIDTH, 6.0);
-const VOLUME: Rect = Rect::new(LEFT, 262.0, 310.0, 30.0);
-const MUTE: Rect = Rect::new(LEFT + 318.0, 262.0, 90.0, 30.0);
 const SPEEDS: [(f32, &str); 6] =
     [(0.5, "0.5x"), (1.0, "1x"), (1.25, "1.25x"), (1.5, "1.5x"), (1.75, "1.75x"), (2.0, "2x")];
-const PICTURE: Rect = Rect::new(LEFT, 346.0, 200.0, 42.0);
-const FULLSCREEN: Rect = Rect::new(LEFT + 208.0, 346.0, 200.0, 42.0);
 const JUMPS: [f64; 2] = [-10.0, 10.0];
-const ROWS_TOP: f32 = 80.0;
+const ROWS_TOP: f32 = 38.0;
 const ROW_HEIGHT: f32 = 45.0;
-const VISIBLE_ROWS: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoSlider {
@@ -43,16 +33,64 @@ pub struct WebPage {
     first: usize,
 }
 
-fn transport(index: usize) -> Rect {
-    Rect::new(LEFT + index as f32 * 138.0, 186.0, 132.0, 62.0)
+struct VideoLayout {
+    width: f32,
+    lines: usize,
+    progress: Rect,
+    transport: Rect,
+    volume: Rect,
+    mute: Rect,
+    speeds: Option<Rect>,
+    windows: Option<Rect>,
 }
 
-fn speed_button(index: usize) -> Rect {
-    Rect::new(LEFT + index as f32 * 68.8, 304.0, 64.0, 32.0)
+fn slice(row: Rect, index: usize, count: usize, gap: f32) -> Rect {
+    let width = (row.w - gap * (count - 1) as f32) / count as f32;
+    Rect { x: row.x + index as f32 * (width + gap), w: width, ..row }
 }
 
-fn row(index: usize) -> Rect {
-    Rect::new(TABS.x + 6.0, ROWS_TOP + index as f32 * ROW_HEIGHT, TABS.w - 12.0, ROW_HEIGHT - 4.0)
+impl VideoLayout {
+    fn new(area: Rect, (speeds, windows): (bool, bool)) -> Self {
+        let width = area.w - 28.0;
+        let limit = area.h - 10.0;
+        let lines = if area.h >= 260.0 { 2 } else { 1 };
+        let mut y = if lines == 2 { 102.0 } else { 70.0 };
+        let mut row = |before: f32, height: f32| {
+            y += before;
+            let row = Rect::new(14.0, y, width, height);
+            y += height;
+            row
+        };
+        let progress = row(0.0, 6.0);
+        let transport = row(36.0, 62.0);
+        let level = row(14.0, 30.0);
+        let fits = |row: &Rect| row.y + row.h <= limit;
+        let speeds = speeds.then(|| row(12.0, 32.0)).filter(fits);
+        let windows = windows.then(|| row(10.0, 42.0)).filter(fits);
+        let mute = Rect { x: level.x + width - 90.0, w: 90.0, ..level };
+        let volume = Rect { w: width - 98.0, ..level };
+        Self { width, lines, progress, transport, volume, mute, speeds, windows }
+    }
+
+    fn transport(&self, index: usize) -> Rect {
+        slice(self.transport, index, 3, 6.0)
+    }
+
+    fn speed(&self, index: usize) -> Option<Rect> {
+        self.speeds.map(|row| slice(row, index, SPEEDS.len(), 4.8))
+    }
+
+    fn window(&self, index: usize) -> Option<Rect> {
+        self.windows.map(|row| slice(row, index, 2, 8.0))
+    }
+}
+
+fn row(area: Rect, index: usize) -> Rect {
+    Rect::new(6.0, ROWS_TOP + index as f32 * ROW_HEIGHT, area.w - 12.0, ROW_HEIGHT - 4.0)
+}
+
+fn visible_rows(area: Rect) -> usize {
+    ((area.h - ROWS_TOP - 2.0) / ROW_HEIGHT).max(0.0) as usize
 }
 
 fn position(video: &Video, received_at: f64, now: f64) -> f64 {
@@ -63,7 +101,7 @@ fn position(video: &Video, received_at: f64, now: f64) -> f64 {
 
 impl WebPage {
     pub fn update(&mut self, web: Web, now: f64) {
-        self.first = self.first.min(web.tabs.len().saturating_sub(VISIBLE_ROWS));
+        self.first = self.first.min(web.tabs.len().saturating_sub(1));
         self.web = Some(web);
         self.received_at = now;
     }
@@ -76,33 +114,36 @@ impl WebPage {
         self.web.as_ref().map_or(&[], |web| &web.tabs)
     }
 
-    pub fn begin(&self, x: f32, y: f32) -> Option<(TabId, SliderTouch<VideoSlider>)> {
+    pub fn begin(
+        &self,
+        area: Rect,
+        options: (bool, bool),
+        x: f32,
+        y: f32,
+    ) -> Option<(TabId, SliderTouch<VideoSlider>, Rect)> {
         let video = self.video()?;
-        let on_progress = Rect::new(LEFT, PROGRESS.y - 16.0, WIDTH, 36.0).contains(x, y);
-        let control = if video.duration > 0.0 && on_progress {
-            VideoSlider::Seek
-        } else if VOLUME.contains(x, y) {
-            VideoSlider::Volume
+        let VideoLayout { progress, volume, .. } = VideoLayout::new(area, options);
+        let zone = Rect { y: progress.y - 16.0, h: 36.0, ..progress };
+        let (control, track) = if video.duration > 0.0 && zone.contains(x, y) {
+            (VideoSlider::Seek, progress)
+        } else if volume.contains(x, y) {
+            (VideoSlider::Volume, volume)
         } else {
             return None;
         };
-        Some((video.tab, SliderTouch::new(control)))
+        Some((video.tab, SliderTouch::new(control), track))
     }
 
     pub fn drag(
         &mut self,
         tab: TabId,
-        touch: &mut SliderTouch<VideoSlider>,
+        (touch, track): (&mut SliderTouch<VideoSlider>, Rect),
         x: f32,
         now: f64,
         last: bool,
         outbox: &mut Vec<ToMac>,
     ) {
-        let area = match touch.control {
-            VideoSlider::Seek => PROGRESS,
-            VideoSlider::Volume => VOLUME,
-        };
-        let due = self.slider.drag(touch, area, x, now, last);
+        let due = self.slider.drag(touch, track, x, now, last);
         let duration = self.video().filter(|video| video.tab == tab).map(|video| video.duration);
         let command = match (touch.control, duration) {
             (VideoSlider::Volume, _) if due => VideoCommand::Volume(touch.value),
@@ -114,31 +155,47 @@ impl WebPage {
         outbox.push(ToMac::Video { tab, command });
     }
 
-    pub fn begin_scroll(&self, x: f32, y: f32) -> Option<TabScroll> {
-        TABS.contains(x, y).then_some(TabScroll { y, first: self.first })
+    pub fn begin_scroll(&self, y: f32) -> TabScroll {
+        TabScroll { y, first: self.first }
     }
 
-    pub fn scroll(&mut self, scroll: &TabScroll, y: f32) {
-        let last = self.tabs().len().saturating_sub(VISIBLE_ROWS);
+    pub fn scroll(&mut self, area: Rect, scroll: &TabScroll, y: f32) {
+        let last = self.tabs().len().saturating_sub(visible_rows(area));
         let first = scroll.first as f32 + ((scroll.y - y) / ROW_HEIGHT).round();
         self.first = (first.max(0.0) as usize).min(last);
     }
 
-    pub fn tap(&mut self, x: f32, y: f32, now: f64, outbox: &mut Vec<ToMac>) -> Option<Cue> {
-        if let Some(index) = (0..VISIBLE_ROWS).find(|&index| row(index).contains(x, y)) {
-            let index = self.first + index;
-            let tabs = &mut self.web.as_mut()?.tabs;
-            let id = tabs.get(index)?.id;
-            for tab in tabs.iter_mut().filter(|tab| tab.id.window == id.window) {
-                tab.active = tab.id == id;
-            }
-            outbox.push(ToMac::ShowTab(id));
-            return Some(Cue::Tap);
+    pub fn tap_tab(
+        &mut self,
+        area: Rect,
+        (x, y): (f32, f32),
+        outbox: &mut Vec<ToMac>,
+    ) -> Option<Cue> {
+        let index = (0..visible_rows(area)).find(|&index| row(area, index).contains(x, y))?;
+        let index = self.first + index;
+        let tabs = &mut self.web.as_mut()?.tabs;
+        let id = tabs.get(index)?.id;
+        for tab in tabs.iter_mut().filter(|tab| tab.id.window == id.window) {
+            tab.active = tab.id == id;
         }
+        outbox.push(ToMac::ShowTab(id));
+        Some(Cue::Tap)
+    }
+
+    pub fn tap_video(
+        &mut self,
+        area: Rect,
+        options: (bool, bool),
+        (x, y): (f32, f32),
+        now: f64,
+        outbox: &mut Vec<ToMac>,
+    ) -> Option<Cue> {
+        let layout = VideoLayout::new(area, options);
+        let hit = |area: Option<Rect>| area.is_some_and(|area| area.contains(x, y));
         let received_at = self.received_at;
         let video = self.web.as_mut()?.video.as_mut()?;
         let elapsed = position(video, received_at, now);
-        let command = if let Some(index) = (0..3).find(|&index| transport(index).contains(x, y)) {
+        let command = if let Some(index) = (0..3).find(|&index| layout.transport(index).contains(x, y)) {
             video.elapsed = elapsed;
             if index == 1 {
                 video.playing = !video.playing;
@@ -151,17 +208,17 @@ impl WebPage {
                 VideoCommand::Seek(video.elapsed)
             }
         } else if let Some(index) =
-            (0..SPEEDS.len()).find(|&index| speed_button(index).contains(x, y))
+            (0..SPEEDS.len()).find(|&index| hit(layout.speed(index)))
         {
             video.elapsed = elapsed;
             video.speed = SPEEDS[index].0;
             VideoCommand::Speed(video.speed)
-        } else if MUTE.contains(x, y) {
+        } else if layout.mute.contains(x, y) {
             video.muted = !video.muted;
             VideoCommand::Muted(video.muted)
-        } else if PICTURE.contains(x, y) {
+        } else if hit(layout.window(0)) {
             VideoCommand::PictureInPicture
-        } else if FULLSCREEN.contains(x, y) {
+        } else if hit(layout.window(1)) {
             VideoCommand::Fullscreen
         } else {
             return None;
@@ -174,17 +231,8 @@ impl WebPage {
         Some(Cue::Tap)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, press: Press<'_>, now: f64) {
-        canvas.rounded(PLAYER, 8.0, PANEL);
-        canvas.rounded(TABS, 8.0, PANEL);
-        match self.video() {
-            Some(video) => self.draw_video(canvas, video, press, now),
-            None => self.draw_empty(canvas),
-        }
-        self.draw_tabs(canvas, press);
-    }
-
-    fn draw_empty(&self, canvas: &mut Canvas) {
+    fn draw_empty(&self, canvas: &mut Canvas, area: Rect) {
+        let Palette { text, muted, .. } = canvas.palette;
         let (title, hint) = match self.web.as_ref().map(|web| web.access) {
             None => ("Looking at Safari", ""),
             Some(WebAccess::Closed) => ("Safari is closed", "Open it on the Mac"),
@@ -198,82 +246,97 @@ impl WebPage {
             ),
             Some(WebAccess::Full) => ("No video", "Open a page with a video in Safari"),
         };
-        let (x, y) = (PLAYER.x + PLAYER.w / 2.0, PLAYER.y + PLAYER.h / 2.0);
-        canvas.text_centered(Face::Title, x, y, TEXT, title);
-        canvas.text_centered(Face::Small, x, y + 22.0, MUTED, hint);
+        let (x, y) = area.center();
+        canvas.text_centered(Face::Title, x, y, text, title);
+        canvas.text_centered(Face::Small, x, y + 22.0, muted, hint);
     }
 
-    fn draw_video(&self, canvas: &mut Canvas, video: &Video, press: Press<'_>, now: f64) {
-        canvas.text_fitted(Face::Small, LEFT, 66.0, WIDTH, MUTED, &video.site);
-        for (line, baseline) in wrap(canvas, Face::Title, &video.title, WIDTH).zip([92.0, 117.0]) {
-            canvas.text_fitted(Face::Title, LEFT, baseline, WIDTH, TEXT, line);
+    pub fn draw_video(
+        &self,
+        canvas: &mut Canvas,
+        area: Rect,
+        options: (bool, bool),
+        press: Press<'_>,
+        now: f64,
+    ) {
+        let Some(video) = self.video() else { return self.draw_empty(canvas, area) };
+        let Palette { raised, pressed, text, muted, accent, secondary, radius, .. } =
+            canvas.palette;
+        let layout = VideoLayout::new(area, options);
+        let VideoLayout { width, volume, mute, .. } = layout;
+        canvas.text_fitted(Face::Small, 14.0, 24.0, width, muted, &video.site);
+        let titles = wrap(canvas, Face::Title, &video.title, width).take(layout.lines);
+        for (line, baseline) in titles.zip([50.0, 75.0]) {
+            canvas.text_fitted(Face::Title, 14.0, baseline, width, text, line);
         }
         let elapsed = position(video, self.received_at, now);
         let held = self.slider.value(VideoSlider::Seek, now);
-        draw_progress(canvas, PROGRESS, elapsed, video.duration, held);
+        draw_progress(canvas, layout.progress, elapsed, video.duration, held);
 
-        let surface = |area| if press.is_on(area) { PRESSED } else { RAISED };
         for index in 0..3 {
-            let area = transport(index);
-            canvas.rounded(area, 8.0, surface(area));
+            let area = layout.transport(index);
+            canvas.button(area, press.is_on(area));
         }
-        draw_label(canvas, transport(0), Face::Title, "-10 s");
-        draw_playback(canvas, transport(1), video.playing);
-        draw_label(canvas, transport(2), Face::Title, "+10 s");
+        canvas.label(Face::Title, layout.transport(0), 4.0, text, "-10 s");
+        draw_playback(canvas, layout.transport(1), video.playing);
+        canvas.label(Face::Title, layout.transport(2), 4.0, text, "+10 s");
 
-        let volume = self.slider.value(VideoSlider::Volume, now).unwrap_or(video.volume);
-        let color = if video.muted { MUTED } else { TEAL };
-        canvas.rounded(VOLUME, 6.0, RAISED);
-        let filled = Rect { w: VOLUME.w * volume.clamp(0.0, 1.0), ..VOLUME };
+        let level = self.slider.value(VideoSlider::Volume, now).unwrap_or(video.volume);
+        let color = if video.muted { muted } else { secondary };
+        canvas.rounded(volume, 6.0, raised);
+        let filled = Rect { w: volume.w * level.clamp(0.0, 1.0), ..volume };
         canvas.rounded(filled, 6.0, color.alpha(0.55));
-        canvas.text(Face::Body, VOLUME.x + 10.0, VOLUME.y + 20.0, TEXT, "Volume");
-        let right = VOLUME.x + VOLUME.w - 10.0;
-        canvas.text_right(Face::Body, right, VOLUME.y + 20.0, TEXT, &percent(volume));
-        canvas.rounded(MUTE, 6.0, if video.muted { RED } else { surface(MUTE) });
-        draw_label(canvas, MUTE, Face::Body, if video.muted { "Muted" } else { "Mute" });
+        canvas.text(Face::Body, volume.x + 10.0, volume.y + 20.0, text, "Volume");
+        let right = volume.x + volume.w - 10.0;
+        canvas.text_right(Face::Body, right, volume.y + 20.0, text, &percent(level));
+        let surface = if press.is_on(mute) { pressed } else { raised };
+        canvas.rounded(mute, radius * 0.75, if video.muted { RED } else { surface });
+        canvas.label(Face::Body, mute, 4.0, text, if video.muted { "Muted" } else { "Mute" });
 
         for (index, (speed, label)) in SPEEDS.into_iter().enumerate() {
-            let area = speed_button(index);
-            let selected = (video.speed - speed).abs() < 0.01;
-            canvas.rounded(area, 6.0, if selected { AMBER.alpha(0.3) } else { surface(area) });
-            draw_label(canvas, area, Face::Body, label);
+            let Some(area) = layout.speed(index) else { break };
+            if (video.speed - speed).abs() < 0.01 {
+                canvas.rounded(area, radius * 0.75, accent.alpha(0.3));
+            } else {
+                canvas.button(area, press.is_on(area));
+            }
+            canvas.label(Face::Body, area, 2.0, text, label);
         }
-        for (area, label) in [(PICTURE, "Picture in picture"), (FULLSCREEN, "Fullscreen")] {
-            canvas.rounded(area, 8.0, surface(area));
-            draw_label(canvas, area, Face::Body, label);
+        for (index, label) in ["Picture in picture", "Fullscreen"].into_iter().enumerate() {
+            let Some(area) = layout.window(index) else { break };
+            canvas.button(area, press.is_on(area));
+            canvas.label(Face::Body, area, 6.0, text, label);
         }
     }
 
-    fn draw_tabs(&self, canvas: &mut Canvas, press: Press<'_>) {
+    pub fn draw_tabs(&self, canvas: &mut Canvas, area: Rect, press: Press<'_>) {
+        let Palette { raised, pressed, text, muted, accent, radius, .. } = canvas.palette;
         let tabs = self.tabs();
-        canvas.text(Face::Body, TABS.x + 14.0, TABS.y + 23.0, MUTED, "Tabs");
-        let right = TABS.x + TABS.w - 14.0;
-        canvas.text_right(Face::Body, right, TABS.y + 23.0, MUTED, &tabs.len().to_string());
+        canvas.text(Face::Body, 14.0, 23.0, muted, "Tabs");
+        let right = area.w - 14.0;
+        canvas.text_right(Face::Body, right, 23.0, muted, &tabs.len().to_string());
         let playing = self.video().filter(|video| video.playing).map(|video| video.tab);
-        for (index, tab) in tabs.iter().skip(self.first).take(VISIBLE_ROWS).enumerate() {
-            let area = row(index);
-            if press.is_on(area) {
-                canvas.rounded(area, 6.0, PRESSED);
+        let visible = visible_rows(area);
+        for (index, tab) in tabs.iter().skip(self.first).take(visible).enumerate() {
+            let line = row(area, index);
+            if press.is_on(line) {
+                canvas.rounded(line, radius * 0.75, pressed);
             } else if tab.active {
-                canvas.rounded(area, 6.0, RAISED);
+                canvas.rounded(line, radius * 0.75, raised);
             }
             let title = if tab.title.is_empty() { "Untitled" } else { &tab.title };
-            let width = area.w - 16.0;
-            canvas.text_fitted(Face::Body, area.x + 8.0, area.y + 18.0, width, TEXT, title);
-            let color = if playing == Some(tab.id) { AMBER } else { MUTED };
-            canvas.text_fitted(Face::Small, area.x + 8.0, area.y + 33.0, width, color, &tab.site);
+            let width = line.w - 16.0;
+            canvas.text_fitted(Face::Body, line.x + 8.0, line.y + 18.0, width, text, title);
+            let color = if playing == Some(tab.id) { accent } else { muted };
+            canvas.text_fitted(Face::Small, line.x + 8.0, line.y + 33.0, width, color, &tab.site);
         }
-        if tabs.len() > VISIBLE_ROWS {
-            let (top, height) = (ROWS_TOP, VISIBLE_ROWS as f32 * ROW_HEIGHT - 4.0);
+        if visible > 0 && tabs.len() > visible {
+            let height = visible as f32 * ROW_HEIGHT - 4.0;
             let total = tabs.len() as f32;
             let offset = height * self.first as f32 / total;
-            let bar = Rect::new(right + 10.0, top + offset, 2.0, height * VISIBLE_ROWS as f32 / total);
-            canvas.rounded(bar, 1.0, MUTED.alpha(0.6));
+            let length = height * visible as f32 / total;
+            let bar = Rect::new(right + 10.0, ROWS_TOP + offset, 2.0, length);
+            canvas.rounded(bar, 1.0, muted.alpha(0.6));
         }
     }
-}
-
-fn draw_label(canvas: &mut Canvas, area: Rect, face: Face, label: &str) {
-    let drop = if face == Face::Title { 7.0 } else { 5.0 };
-    canvas.text_centered(face, area.x + area.w / 2.0, area.y + area.h / 2.0 + drop, TEXT, label);
 }

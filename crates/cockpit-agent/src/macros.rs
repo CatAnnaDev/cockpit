@@ -1,63 +1,11 @@
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::SystemTime;
 
-use cockpit_proto::{MacroKey, Macros};
-use serde::Deserialize;
-
-use crate::keyboard::{self, Layout};
-
-const DEFAULT_CONFIG: &str = include_str!("default-config.toml");
-const BUTTONS: usize = 8;
-const ACTIONS: usize = 5;
-
-#[derive(Debug, Clone, Deserialize)]
-
-struct Button {
-    label: String,
-    #[serde(flatten)]
-    action: Action,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Action {
-    Keys(String),
-    Run(String),
-    System(SystemAction),
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum SystemAction {
-    Lock,
-    Sleep,
-    DisplayOff,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Profile {
-    name: String,
-    #[serde(default)]
-    apps: Vec<String>,
-    #[serde(default)]
-    buttons: Vec<Button>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct Config {
-    #[serde(default)]
-    lamp_alert_on_failed_build: bool,
-    #[serde(default)]
-    actions: Vec<Button>,
-    #[serde(default)]
-    profiles: Vec<Profile>,
-}
+use cockpit_config::{ACTIONS, BUTTONS, Button, Config, config_path, load_config};
+use cockpit_proto::{Action, KeyCap, MacroKey, Macros};
 
 #[repr(C)]
 #[derive(Default)]
@@ -72,29 +20,8 @@ unsafe extern "C" {
     fn GetProcessPID(serial: *const ProcessSerial, pid: *mut i32) -> i32;
 }
 
-unsafe extern "C" {
-    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
-}
-
-pub fn config_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join(".config/cockpit/config.toml")
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
+pub fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
-}
-
-fn load_config(path: &Path) -> Result<Config, String> {
-    if !path.exists() {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-        }
-        fs::write(path, DEFAULT_CONFIG).map_err(|error| error.to_string())?;
-    }
-    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    toml::from_str(&text).map_err(|error| error.message().to_owned())
 }
 
 fn front_pid() -> Option<i32> {
@@ -114,32 +41,6 @@ fn bundle_identifier(pid: i32) -> Option<String> {
     Some(info.as_dictionary()?.get("CFBundleIdentifier")?.as_string()?.to_owned())
 }
 
-fn lock_screen() -> Result<(), String> {
-    let library = c"/System/Library/PrivateFrameworks/login.framework/login";
-    let symbol = unsafe {
-        let handle = dlopen(library.as_ptr(), libc::RTLD_NOW);
-        if handle.is_null() { handle } else { dlsym(handle, c"SACLockScreenImmediate".as_ptr()) }
-    };
-    if symbol.is_null() {
-        return Err("Locking is unavailable".into());
-    }
-    let lock: unsafe extern "C" fn() -> c_int = unsafe { std::mem::transmute(symbol) };
-    unsafe { lock() };
-    Ok(())
-}
-
-fn spawn(program: &str, arguments: &[&str]) -> Result<(), String> {
-    let mut child = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    thread::spawn(move || child.wait());
-    Ok(())
-}
-
 struct State {
     config: Config,
     modified: Option<SystemTime>,
@@ -151,11 +52,10 @@ struct State {
 #[derive(Clone)]
 pub struct MacroPad {
     state: Arc<Mutex<State>>,
-    layout: Arc<Layout>,
 }
 
-fn labels(buttons: &[Button], limit: usize) -> Vec<String> {
-    buttons.iter().take(limit).map(|button| button.label.clone()).collect()
+fn caps(buttons: &[Button], limit: usize) -> Vec<KeyCap> {
+    buttons.iter().take(limit).map(Button::cap).collect()
 }
 
 impl MacroPad {
@@ -168,7 +68,6 @@ impl MacroPad {
                 profile: 0,
                 bundles: HashMap::new(),
             })),
-            layout: Arc::new(Layout::current()),
         }
     }
 
@@ -186,7 +85,7 @@ impl MacroPad {
         if stamp.is_none() || stamp != state.modified {
             match load_config(&path) {
                 Ok(config) => state.config = config,
-                Err(error) => failure = Some(format!("config.toml: {error}")),
+                Err(error) => failure = Some(error),
             }
             state.modified = modified(&path);
         }
@@ -202,8 +101,8 @@ impl MacroPad {
         let mut current = Macros {
             revision: state.published.revision,
             profile: profile.map_or_else(String::new, |profile| profile.name.clone()),
-            buttons: profile.map_or_else(Vec::new, |p| labels(&p.buttons, BUTTONS)),
-            actions: labels(&state.config.actions, ACTIONS),
+            buttons: profile.map_or_else(Vec::new, |p| caps(&p.buttons, BUTTONS)),
+            actions: caps(&state.config.actions, ACTIONS),
         };
         if let Some(failure) = failure {
             return Err(failure);
@@ -216,64 +115,20 @@ impl MacroPad {
         Ok(Some(current))
     }
 
-    pub fn press(&self, revision: u32, key: MacroKey) -> Result<(), String> {
-        let action = {
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if revision != state.published.revision {
-                return Err("The active app changed, try again".into());
-            }
-            let button = match key {
-                MacroKey::Button(index) => state
-                    .config
-                    .profiles
-                    .get(state.profile)
-                    .and_then(|profile| profile.buttons.get(usize::from(index))),
-                MacroKey::Action(index) => state.config.actions.get(usize::from(index)),
-            };
-            button.ok_or("Unknown button")?.action.clone()
+    pub fn action(&self, revision: u32, key: MacroKey, hold: bool) -> Result<Action, String> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if revision != state.published.revision {
+            return Err("The active app changed, try again".into());
+        }
+        let button = match key {
+            MacroKey::Button(index) => state
+                .config
+                .profiles
+                .get(state.profile)
+                .and_then(|profile| profile.buttons.get(usize::from(index))),
+            MacroKey::Action(index) => state.config.actions.get(usize::from(index)),
         };
-        match action {
-            Action::Keys(keys) => {
-                let shortcut =
-                    self.layout.parse(&keys).ok_or_else(|| format!("Unknown shortcut: {keys}"))?;
-                if !keyboard::is_authorized() {
-                    return Err("Allow cockpit in Accessibility on the Mac".into());
-                }
-                keyboard::send(shortcut);
-                Ok(())
-            }
-            Action::Run(script) => spawn("/bin/zsh", &["-lc", &script]),
-            Action::System(SystemAction::Lock) => lock_screen(),
-            Action::System(SystemAction::Sleep) => spawn("/usr/bin/pmset", &["sleepnow"]),
-            Action::System(SystemAction::DisplayOff) => {
-                spawn("/usr/bin/pmset", &["displaysleepnow"])
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_config_is_valid_and_fits_the_screen() {
-        let config: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
-        assert!(config.lamp_alert_on_failed_build);
-        assert!(config.actions.len() <= ACTIONS);
-        assert!(config.profiles.iter().all(|profile| profile.buttons.len() <= BUTTONS));
-        assert_eq!(config.profiles.iter().filter(|p| p.apps.is_empty()).count(), 1);
-    }
-
-    #[test]
-    fn default_shortcuts_exist_on_the_current_layout() {
-        let config: Config = toml::from_str(DEFAULT_CONFIG).unwrap();
-        let layout = Layout::current();
-        let buttons = config.profiles.iter().flat_map(|p| &p.buttons).chain(&config.actions);
-        for button in buttons {
-            if let Action::Keys(keys) = &button.action {
-                assert!(layout.parse(keys).is_some(), "{keys}");
-            }
-        }
+        let button = button.ok_or("Unknown button")?;
+        crate::actions::chosen(&button.action, button.hold.as_ref(), hold)
     }
 }

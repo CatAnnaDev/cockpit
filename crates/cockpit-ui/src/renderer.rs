@@ -10,11 +10,11 @@ use objc2_metal::{
     MTLBlendFactor, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
     MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Rect};
 use crate::font::{ATLAS_HEIGHT, ATLAS_WIDTH, FontAtlas};
 use crate::{HEIGHT, WIDTH};
 
@@ -66,6 +66,18 @@ fn upload(
     let bytes = NonNull::from(pixels).cast::<c_void>();
     unsafe { texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, bytes, stride) };
     Some(texture)
+}
+
+fn scissor(clip: Rect, target: &Texture) -> Option<MTLScissorRect> {
+    let span = |start: f32, length: f32, scale: f32, limit: usize| {
+        let first = (start * scale).round().clamp(0.0, limit as f32) as usize;
+        let last = ((start + length) * scale).round().clamp(0.0, limit as f32) as usize;
+        (last > first).then_some((first, last - first))
+    };
+    let (columns, rows) = (target.width(), target.height());
+    let (x, width) = span(clip.x, clip.w, columns as f32 / WIDTH, columns)?;
+    let (y, height) = span(clip.y, clip.h, rows as f32 / HEIGHT, rows)?;
+    Some(MTLScissorRect { x, y, width, height })
 }
 
 fn build_pipeline(
@@ -182,7 +194,8 @@ impl Renderer {
         color.setResolveTexture(Some(target));
         color.setLoadAction(MTLLoadAction::Clear);
         color.setStoreAction(MTLStoreAction::MultisampleResolve);
-        color.setClearColor(MTLClearColor { red: 0.024, green: 0.031, blue: 0.039, alpha: 1.0 });
+        let [red, green, blue] = canvas.palette.background.map(|value| f64::from(value) / 255.0);
+        color.setClearColor(MTLClearColor { red, green, blue, alpha: 1.0 });
         let commands = self.queue.commandBuffer()?;
         let encoder = commands.renderCommandEncoderWithDescriptor(&pass)?;
         let viewport = [WIDTH, HEIGHT];
@@ -197,12 +210,19 @@ impl Renderer {
             encoder.setFragmentTexture_atIndex(Some(&self.atlas), 0);
             let artwork = self.artwork.as_ref().unwrap_or(&self.atlas);
             encoder.setFragmentTexture_atIndex(Some(artwork), 1);
-            if !canvas.vertices.is_empty() {
-                encoder.drawPrimitives_vertexStart_vertexCount(
-                    MTLPrimitiveType::Triangle,
-                    0,
-                    canvas.vertices.len(),
-                );
+        }
+        let ends = canvas.batches.iter().skip(1).map(|batch| batch.start);
+        for (batch, end) in canvas.batches.iter().zip(ends.chain([canvas.vertices.len()])) {
+            let Some(scissor) = scissor(batch.clip, target) else { continue };
+            if end > batch.start {
+                encoder.setScissorRect(scissor);
+                unsafe {
+                    encoder.drawPrimitives_vertexStart_vertexCount(
+                        MTLPrimitiveType::Triangle,
+                        batch.start,
+                        end - batch.start,
+                    );
+                }
             }
         }
         encoder.endEncoding();

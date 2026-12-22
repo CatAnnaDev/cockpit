@@ -1,3 +1,4 @@
+mod actions;
 mod audio;
 mod build;
 mod energy;
@@ -5,6 +6,7 @@ mod image;
 mod iokit;
 mod keyboard;
 mod lamps;
+mod layouts;
 mod macros;
 mod media;
 mod pairing;
@@ -29,6 +31,8 @@ use cockpit_proto::{
     Build, BuildState, LAUNCHED, LAUNCHER_PORT, PORT, ToMac, ToPhone, VERSION, read_frame, write_frame,
 };
 
+use crate::actions::Actions;
+use crate::layouts::Layouts;
 use crate::lamps::LampCommand;
 use crate::macros::MacroPad;
 use crate::pairing::Pairing;
@@ -113,7 +117,7 @@ fn spawn_samplers(phone: &Sender<ToPhone>) {
     });
 }
 
-fn watch_controls(phone: &Sender<ToPhone>, macros: MacroPad) {
+fn watch_controls(phone: &Sender<ToPhone>, macros: MacroPad, layouts: Layouts) {
     let sender = phone.clone();
     thread::spawn(move || {
         let mut published = None;
@@ -124,6 +128,11 @@ fn watch_controls(phone: &Sender<ToPhone>, macros: MacroPad) {
                 if sender.send(ToPhone::Audio(current)).is_err() {
                     return;
                 }
+            }
+            if let Err(error) = layouts.refresh(&sender)
+                && sender.send(ToPhone::Notice(error)).is_err()
+            {
+                return;
             }
             let update = match macros.refresh() {
                 Ok(update) => update.map(ToPhone::Macros),
@@ -144,8 +153,10 @@ fn receive(
     lamps: Sender<LampCommand>,
     phone: Sender<ToPhone>,
     macros: MacroPad,
+    layouts: Layouts,
 ) -> io::Result<()> {
     let web = WebControl::new(phone.clone());
+    let actions = Actions::new(lamps.clone(), phone.clone());
     let mut reader = BufReader::new(stream);
     let mut scratch = Vec::new();
     loop {
@@ -167,6 +178,9 @@ fn receive(
                 let _ = lamps.send(LampCommand::Look { ip, look });
             }
             ToMac::Media(command) => media::control(command),
+            ToMac::Trigger { revision, slot, hold } => {
+                actions.perform(layouts.action(revision, slot, hold));
+            }
             ToMac::WatchWeb(enabled) => web.watch(enabled),
             ToMac::ShowTab(tab) => web.show(tab),
             ToMac::Video { tab, command } => web.control(tab, command),
@@ -176,10 +190,8 @@ fn receive(
             ToMac::SetMuted { channel, muted } => {
                 audio::set_muted(channel, muted);
             }
-            ToMac::Press { revision, key } => {
-                if let Err(reason) = macros.press(revision, key) {
-                    let _ = phone.send(ToPhone::Notice(reason));
-                }
+            ToMac::Press { revision, key, hold } => {
+                actions.perform(macros.action(revision, key, hold));
             }
         }
     }
@@ -254,9 +266,13 @@ fn serve_phone(connection: Connection, hub: &SharedHub) -> io::Result<()> {
     let (phone, messages) = channel();
     let (lamp_commands, lamp_queue) = channel();
     let macros = MacroPad::new();
+    let layouts = Layouts::default();
     let _ = phone.send(ToPhone::Hello(system::host()));
     if let Some(pairing) = pairing {
         let _ = phone.send(ToPhone::Pair(pairing.key));
+    }
+    if let Err(error) = layouts.refresh(&phone) {
+        let _ = phone.send(ToPhone::Notice(error));
     }
     let session = {
         let mut hub = lock(hub);
@@ -274,15 +290,17 @@ fn serve_phone(connection: Connection, hub: &SharedHub) -> io::Result<()> {
         hub.session
     };
     spawn_samplers(&phone);
-    watch_controls(&phone, macros.clone());
+    watch_controls(&phone, macros.clone(), layouts.clone());
     let notices = phone.clone();
     thread::spawn(move || lamps::run(lamp_queue, phone));
     let incoming = hub.clone();
+    let received = layouts.clone();
     thread::spawn(move || {
-        let _ = receive(reader, lamp_commands, notices, macros);
+        let _ = receive(reader, lamp_commands, notices, macros, received);
         end_session(&incoming, session);
     });
     let result = transmit(writer, messages);
+    layouts.stop();
     end_session(hub, session);
     result
 }
@@ -378,7 +396,7 @@ fn dump() -> ExitCode {
     let (_commands, queue) = channel();
     println!("{:?}", system::host());
     spawn_samplers(&phone);
-    watch_controls(&phone, MacroPad::new());
+    watch_controls(&phone, MacroPad::new(), Layouts::default());
     let web = WebControl::new(phone.clone());
     web.watch(true);
     thread::spawn(move || lamps::run(queue, phone));

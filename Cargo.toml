@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-agent", "crates/cockpit-ui", "crates/cockpit-app", "crates/cockpit-launcher"]
-default-members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-agent", "crates/cockpit-ui"]
+members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-config", "crates/cockpit-agent", "crates/cockpit-ui", "crates/cockpit-builder", "crates/cockpit-app", "crates/cockpit-launcher"]
+default-members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-config", "crates/cockpit-agent", "crates/cockpit-ui", "crates/cockpit-builder"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +14,10 @@ wiz-net = { path = "crates/wiz-net" }
 serde_json = "1"
 thiserror = "2"
 snow = "0.10"
+toml = "0.9"
+plist = "1"
 cockpit-proto = { path = "crates/cockpit-proto" }
+cockpit-config = { path = "crates/cockpit-config" }
 cockpit-ui = { path = "crates/cockpit-ui" }
 objc2 = "0.6"
 objc2-foundation = "0.3"

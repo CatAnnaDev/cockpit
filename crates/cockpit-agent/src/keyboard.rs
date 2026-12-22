@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::ptr;
+use std::thread;
+use std::time::Duration;
 
 type Ref = *const c_void;
 
@@ -13,6 +14,9 @@ const HID_STATE: i32 = 1;
 const KEY_ACTION_DOWN: u16 = 0;
 const NO_DEAD_KEYS: u32 = 1;
 const PRINTABLE_KEYS: u16 = 51;
+const ENTER: u16 = 36;
+const TYPED_UNITS: usize = 16;
+const TYPING_PAUSE: Duration = Duration::from_millis(8);
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -42,6 +46,7 @@ unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPost(tap: u32, event: Ref);
+    fn CGEventKeyboardSetUnicodeString(event: Ref, length: usize, text: *const u16);
 }
 
 unsafe extern "C" {
@@ -171,8 +176,49 @@ pub fn send(shortcut: Shortcut) {
             CGEventPost(HID_TAP, event);
             CFRelease(event);
         }
-        if source != ptr::null() {
+        if !source.is_null() {
             CFRelease(source);
+        }
+    }
+}
+
+fn chunks(text: &str) -> Vec<Vec<u16>> {
+    let mut chunks: Vec<Vec<u16>> = Vec::new();
+    for character in text.chars() {
+        let mut units = [0; 2];
+        let units = character.encode_utf16(&mut units);
+        match chunks.last_mut().filter(|chunk| chunk.len() + units.len() <= TYPED_UNITS) {
+            Some(chunk) => chunk.extend_from_slice(units),
+            None => chunks.push(units.to_vec()),
+        }
+    }
+    chunks
+}
+
+pub fn type_text(text: &str) {
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            send(Shortcut { key: ENTER, flags: 0 });
+            thread::sleep(TYPING_PAUSE);
+        }
+        for chunk in chunks(line) {
+            unsafe {
+                let source = CGEventSourceCreate(HID_STATE);
+                for down in [true, false] {
+                    let event = CGEventCreateKeyboardEvent(source, 0, down);
+                    if event.is_null() {
+                        continue;
+                    }
+                    CGEventSetFlags(event, 0);
+                    CGEventKeyboardSetUnicodeString(event, chunk.len(), chunk.as_ptr());
+                    CGEventPost(HID_TAP, event);
+                    CFRelease(event);
+                }
+                if !source.is_null() {
+                    CFRelease(source);
+                }
+            }
+            thread::sleep(TYPING_PAUSE);
         }
     }
 }
@@ -180,6 +226,15 @@ pub fn send(shortcut: Shortcut) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_text_is_cut_without_splitting_a_character() {
+        let text = "\u{1f600}".repeat(9) + "end";
+        let chunks = chunks(&text);
+        assert!(chunks.iter().all(|chunk| chunk.len() <= TYPED_UNITS));
+        assert!(chunks.iter().all(|chunk| String::from_utf16(chunk).is_ok()));
+        assert_eq!(String::from_utf16(&chunks.concat()).unwrap(), text);
+    }
 
     #[test]
     fn shortcuts_combine_modifiers_with_the_layout() {

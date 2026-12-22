@@ -26,3 +26,12 @@ PLIST
 launchctl bootout "$domain/$label" 2>/dev/null && sleep 1 || true
 launchctl bootstrap "$domain" "$agent"
 echo "cockpit agent installed"
+
+cargo build --quiet --release --locked -p cockpit-builder
+builder="$HOME/Applications/Cockpit Builder.app"
+rm -rf "$builder"
+mkdir -p "$builder/Contents/MacOS"
+cp mac/builder-Info.plist "$builder/Contents/Info.plist"
+cp target/release/cockpit-builder "$builder/Contents/MacOS/cockpit-builder"
+codesign --force --sign "${identity:--}" "$builder"
+echo "Cockpit Builder installed in ~/Applications"

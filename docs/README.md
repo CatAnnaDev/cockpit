@@ -61,9 +61,47 @@ Uninstall the Mac side: `./mac/uninstall.sh`
 
 USB wins when both are available.
 
+## Builder
+
+Open `~/Applications/Cockpit Builder.app`.
+
+| | |
+|---|---|
+| Add | Click a widget, or drag it onto the screen |
+| Move, resize | Drag the widget or its handles, hold Alt to turn off snapping |
+| Snap | Guides, 10 pt grid, or free |
+| Several widgets | Shift-click, or drag around them |
+| Right-click | Duplicate, copy style, order, hide, lock, align, move to page |
+| Overlapping widgets | Click again, or use Layers |
+| Pages | Add, rename, reorder, delete |
+| Try it | Use the preview like the phone |
+| Live on iPhone | Save every change right away |
+| Presets | Built-in, your own, import, export |
+| Custom | Button, text, output of a command |
+| Gauges | Graph, bar, ring, number |
+| Widget style | Title, colors, border, corners, zoom |
+| Theme | Colors, rounded corners, header |
+| Shortcuts | Buttons for each app, Mac actions |
+
+### Buttons
+
+Same options on the macropad and on any page.
+
+| | |
+|---|---|
+| Ready-made | 45 common buttons |
+| Look | Icon, color, label |
+| Action | Shortcut, text, app, file, link, command, Apple shortcut, music, sound, lamps, Mac, page |
+| Several steps | Actions in a row, with waits |
+| Long press | Repeat, or another action |
+
+`Cmd+S` save, `Cmd+Z` undo, `Cmd+A` select all, `Cmd+C` `Cmd+V` copy, `Cmd+D` duplicate, arrows to nudge.
+
+Files: `~/.config/cockpit/layout.json`, `~/.config/cockpit/presets`
+
 ## Pages
 
-Swipe left or right.
+Swipe left or right. These are the default pages.
 
 ### System
 
@@ -110,7 +148,7 @@ Live progress on the phone, vibration at the end. Lamps pulse red on failure.
 
 ## Config
 
-`~/.config/cockpit/config.toml`, reloaded on save.
+`~/.config/cockpit/config.toml`, reloaded on save. The builder edits it too.
 
 ```toml
 lamp_alert_on_failed_build = true
@@ -124,7 +162,8 @@ name = "Notes"
 apps = ["com.apple.Notes"]
 buttons = [
     { label = "New note", keys = "cmd+n" },
-    { label = "Downloads", run = "open ~/Downloads" },
+    { label = "Downloads", icon = "folder", run = "open ~/Downloads" },
+    { label = "Volume", icon = "volume", sound = "up", hold = "repeat" },
 ]
 ```
 
@@ -132,9 +171,10 @@ buttons = [
 |---|---|
 | `keys` | `cmd` `shift` `ctrl` `alt` + a key |
 | `run` | Shell command |
+| `open` | App, file or link |
 | `system` | `lock` `display-off` `sleep` |
 
-A profile without `apps` is the default. 8 buttons per profile, 5 actions.
+A profile without `apps` is the default. 24 buttons per profile, 12 actions.
 
 ## Commands
 

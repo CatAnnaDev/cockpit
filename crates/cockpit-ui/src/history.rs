@@ -14,9 +14,12 @@ pub enum Series {
     Up,
     Read,
     Write,
+    Temperature,
+    Power,
+    Fan,
 }
 
-pub const SERIES: usize = 7;
+pub const SERIES: usize = 10;
 
 struct Sample {
     at: f64,

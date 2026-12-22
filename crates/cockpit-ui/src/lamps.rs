@@ -5,7 +5,7 @@ use cockpit_proto::{Lamp, Look, ToMac};
 use crate::canvas::{Canvas, Color, Rect};
 use crate::font::Face;
 use crate::system::percent;
-use crate::theme::{AMBER, MUTED, PANEL, TEXT};
+use crate::theme::Palette;
 
 const GAP: f32 = 8.0;
 const HOLD: f64 = 1.5;
@@ -35,17 +35,17 @@ pub fn name(ip: Ipv4Addr) -> String {
     format!("Lamp {}", ip.octets()[3])
 }
 
-fn tint(look: Option<Look>) -> Color {
+fn tint(look: Option<Look>, fallback: Color) -> Color {
     match look {
         Some(Look::Color(rgb)) => Color::rgb(rgb),
         Some(Look::White(kelvin)) if kelvin >= 4500 => Color::hex(0xcfe2ff),
-        _ => AMBER,
+        _ => fallback,
     }
 }
 
 fn cell(area: Rect, index: usize, count: usize) -> Rect {
-    let rows = count.clamp(1, 2);
-    let columns = count.div_ceil(2).max(1);
+    let rows = if area.h < 84.0 { 1 } else { count.clamp(1, 2) };
+    let columns = count.div_ceil(rows).max(1);
     let width = (area.w - GAP * (columns - 1) as f32) / columns as f32;
     let height = (area.h - GAP * (rows - 1) as f32) / rows as f32;
     Rect::new(
@@ -156,25 +156,28 @@ impl LampBoard {
     }
 
     pub fn draw(&self, canvas: &mut Canvas, area: Rect) {
+        let Palette { text, muted, accent, radius, .. } = canvas.palette;
         let count = self.lamps.len();
         if count == 0 {
-            canvas.rounded(area, 8.0, PANEL);
-            let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0 + 5.0);
-            canvas.text_centered(Face::Body, x, y, MUTED, "No lamp found");
+            canvas.panel(area);
+            let (x, y) = area.center();
+            canvas.text_centered(Face::Body, x, y + 5.0, muted, "No lamp found");
             return;
         }
         for (index, LampView { lamp, .. }) in self.lamps.iter().enumerate() {
             let area = cell(area, index, count);
-            canvas.rounded(area, 8.0, PANEL);
+            canvas.panel(area);
             let level = f32::from(lamp.dimming.unwrap_or(100)) / 100.0;
             if lamp.on {
-                let color = tint(lamp.look).alpha(0.32);
-                canvas.rounded(Rect { w: area.w * level, ..area }, 8.0, color);
+                let color = tint(lamp.look, accent).alpha(0.32);
+                canvas.rounded(Rect { w: area.w * level, ..area }, radius, color);
             }
-            let middle = area.y + area.h / 2.0;
+            let middle = area.center().1;
             let state = if lamp.on { percent(level) } else { "off".to_owned() };
-            let color = if lamp.on { TEXT } else { MUTED };
-            canvas.text(Face::Body, area.x + 14.0, middle - 4.0, MUTED, &name(lamp.ip));
+            let color = if lamp.on { text } else { muted };
+            let width = area.w - 20.0;
+            let label = name(lamp.ip);
+            canvas.text_fitted(Face::Body, area.x + 14.0, middle - 4.0, width, muted, &label);
             canvas.text(Face::Title, area.x + 14.0, middle + 15.0, color, &state);
         }
     }

@@ -1,0 +1,12 @@
+[package]
+name = "cockpit-builder"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cockpit-config.workspace = true
+cockpit-proto.workspace = true
+cockpit-ui.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+plist.workspace = true
+rfd = { version = "0.17", default-features = false }

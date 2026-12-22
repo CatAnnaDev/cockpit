@@ -59,6 +59,13 @@ impl Scene {
         self.flush();
     }
 
+    fn advance(&mut self, now: f64) {
+        if let Some(cue) = self.dashboard.advance(now) {
+            self.play(cue);
+        }
+        self.flush();
+    }
+
     fn touch(&mut self, touch: Touch) {
         if let Some(cue) = self.dashboard.touch(touch, CACurrentMediaTime()) {
             self.play(cue);
@@ -150,6 +157,7 @@ impl CockpitView {
         let Some(scene) = scene.as_mut() else { return };
         let now = CACurrentMediaTime();
         scene.receive(now);
+        scene.advance(now);
         let layer = self.metal_layer();
         let (bounds, scale) = (self.bounds(), self.contentScaleFactor());
         let size = CGSize::new(

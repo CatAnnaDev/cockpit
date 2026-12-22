@@ -9,12 +9,15 @@ path = "src/main.rs"
 
 [dependencies]
 cockpit-proto.workspace = true
+cockpit-config.workspace = true
 serde.workspace = true
 core-foundation = "0.10"
 libc = "0.2"
-plist = "1"
+plist.workspace = true
 serde_json.workspace = true
-toml = "0.9"
 base64 = "0.22"
 wiz-net.workspace = true
 wiz-proto.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

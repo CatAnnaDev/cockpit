@@ -1,0 +1,98 @@
+lamp_alert_on_failed_build = true
+
+actions = [
+    { label = "Lock", icon = "lock", system = "lock" },
+    { label = "Display off", icon = "screen", system = "display-off" },
+    { label = "Sleep", icon = "moon", system = "sleep" },
+    { label = "Screenshot", icon = "camera", keys = "cmd+shift+3" },
+    { label = "Downloads", icon = "folder", run = "open ~/Downloads" },
+]
+
+[[profiles]]
+name = "Shortcuts"
+buttons = [
+    { label = "Copy", icon = "copy", keys = "cmd+c" },
+    { label = "Paste", icon = "paste", keys = "cmd+v" },
+    { label = "Undo", icon = "undo", keys = "cmd+z" },
+    { label = "Save", icon = "save", keys = "cmd+s" },
+    { label = "Spotlight", icon = "search", keys = "cmd+space" },
+    { label = "Mission Control", icon = "window", system = "mission-control" },
+    { label = "Left space", icon = "left", keys = "ctrl+left" },
+    { label = "Right space", icon = "right", keys = "ctrl+right" },
+]
+
+[[profiles]]
+name = "Terminal"
+apps = ["com.superlogical.rex", "com.mitchellh.ghostty", "com.github.wez.wezterm", "net.kovidgoyal.kitty"]
+buttons = [
+    { label = "New tab", icon = "plus", keys = "cmd+t" },
+    { label = "New window", icon = "window", keys = "cmd+n" },
+    { label = "Copy", icon = "copy", keys = "cmd+c" },
+    { label = "Paste", icon = "paste", keys = "cmd+v" },
+    { label = "Interrupt", icon = "close", keys = "ctrl+c" },
+    { label = "Clear", icon = "trash", keys = "ctrl+l" },
+    { label = "History", icon = "clock", keys = "ctrl+r" },
+    { label = "Enter", icon = "check", keys = "enter" },
+]
+
+[[profiles]]
+name = "Safari"
+apps = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+buttons = [
+    { label = "New tab", icon = "plus", keys = "cmd+t" },
+    { label = "Reopen tab", icon = "undo", keys = "cmd+shift+t" },
+    { label = "Reload", icon = "refresh", keys = "cmd+r" },
+    { label = "Address", icon = "globe", keys = "cmd+l" },
+    { label = "Back", icon = "left", keys = "cmd+left" },
+    { label = "Forward", icon = "right", keys = "cmd+right" },
+    { label = "Find", icon = "search", keys = "cmd+f" },
+    { label = "Private window", icon = "eye", keys = "cmd+shift+n" },
+]
+
+[[profiles]]
+name = "Discord"
+apps = ["com.hnc.Discord"]
+buttons = [
+    { label = "Mic", icon = "mic", keys = "cmd+shift+m" },
+    { label = "Deafen", icon = "mute", keys = "cmd+shift+d" },
+    { label = "Go to", icon = "search", keys = "cmd+k" },
+    { label = "Mark read", icon = "check", keys = "escape" },
+]
+
+[[profiles]]
+name = "RustRover"
+apps = ["com.jetbrains.rustrover"]
+buttons = [
+    { label = "Run", icon = "play", keys = "ctrl+r" },
+    { label = "Debug", icon = "bug", keys = "ctrl+d" },
+    { label = "Build", icon = "gear", keys = "cmd+f9" },
+    { label = "Stop", icon = "close", keys = "cmd+f2" },
+    { label = "Format", icon = "code", keys = "cmd+alt+l" },
+    { label = "Rename", icon = "edit", keys = "shift+f6" },
+    { label = "Search all", icon = "search", keys = "cmd+shift+f" },
+    { label = "Terminal", icon = "terminal", keys = "alt+f12" },
+]
+
+[[profiles]]
+name = "VS Code"
+apps = ["com.microsoft.VSCode"]
+buttons = [
+    { label = "Commands", icon = "terminal", keys = "cmd+shift+p" },
+    { label = "File", icon = "file", keys = "cmd+p" },
+    { label = "Build", icon = "gear", keys = "cmd+shift+b" },
+    { label = "Run", icon = "play", keys = "f5" },
+    { label = "Search all", icon = "search", keys = "cmd+shift+f" },
+    { label = "Sidebar", icon = "grid", keys = "cmd+b" },
+    { label = "Save", icon = "save", keys = "cmd+s" },
+    { label = "Rename", icon = "edit", keys = "f2" },
+]
+
+[[profiles]]
+name = "Xcode"
+apps = ["com.apple.dt.Xcode"]
+buttons = [
+    { label = "Run", icon = "play", keys = "cmd+r" },
+    { label = "Build", icon = "gear", keys = "cmd+b" },
+    { label = "Test", icon = "check", keys = "cmd+u" },
+    { label = "Stop", icon = "close", keys = "cmd+." },
+]

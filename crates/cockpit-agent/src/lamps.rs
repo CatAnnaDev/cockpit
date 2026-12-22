@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cockpit_proto::{Lamp, Look, ToPhone};
+use cockpit_proto::{Lamp, LampAction, Look, ToPhone};
 use wiz_net::{Device, discover};
 use wiz_proto::PilotState;
 
@@ -18,7 +18,34 @@ const ALERT_INTERVAL: Duration = Duration::from_millis(600);
 pub enum LampCommand {
     Switch { ip: Ipv4Addr, on: bool, dimming: Option<u8> },
     Look { ip: Ipv4Addr, look: Look },
+    All(LampAction),
     Alert,
+}
+
+const DIMMING_STEP: u8 = 20;
+
+fn spread(lamps: &BTreeMap<Ipv4Addr, Lamp>, action: LampAction) -> Vec<LampCommand> {
+    let is_lit = lamps.values().any(|lamp| lamp.on);
+    let level = |lamp: &Lamp| {
+        let level = lamp.dimming.unwrap_or(100);
+        match action {
+            LampAction::Brighter => level.saturating_add(DIMMING_STEP).min(100),
+            _ => level.saturating_sub(DIMMING_STEP).max(10),
+        }
+    };
+    let switch = |lamp: &Lamp, on, dimming| LampCommand::Switch { ip: lamp.ip, on, dimming };
+    lamps
+        .values()
+        .filter_map(|lamp| match action {
+            LampAction::Toggle => Some(switch(lamp, !is_lit, None)),
+            LampAction::On => Some(switch(lamp, true, None)),
+            LampAction::Off => Some(switch(lamp, false, None)),
+            LampAction::Brighter | LampAction::Dimmer => {
+                lamp.on.then(|| switch(lamp, true, Some(level(lamp))))
+            }
+            LampAction::Look(look) => Some(LampCommand::Look { ip: lamp.ip, look }),
+        })
+        .collect()
 }
 
 fn look(state: &PilotState) -> Option<Look> {
@@ -102,6 +129,11 @@ impl Lamps {
                 };
                 self.set(ip, &pilot);
             }
+            LampCommand::All(action) => {
+                for command in spread(&self.known, action) {
+                    self.apply(&command);
+                }
+            }
             LampCommand::Alert => self.alert(),
         }
     }
@@ -182,5 +214,31 @@ pub fn run(commands: Receiver<LampCommand>, phone: Sender<ToPhone>) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggling_turns_everything_off_first_and_dimming_skips_dark_lamps() {
+        let lamp = |last, on| {
+            let ip = Ipv4Addr::new(10, 0, 0, last);
+            (ip, Lamp { ip, on, dimming: Some(90), look: None })
+        };
+        let lamps = BTreeMap::from([lamp(1, true), lamp(2, false)]);
+        let switches = |action| -> Vec<_> {
+            spread(&lamps, action)
+                .into_iter()
+                .map(|command| match command {
+                    LampCommand::Switch { ip, on, dimming } => (ip.octets()[3], on, dimming),
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        assert_eq!(switches(LampAction::Toggle), [(1, false, None), (2, false, None)]);
+        assert_eq!(switches(LampAction::Brighter), [(1, true, Some(100))]);
+        assert_eq!(switches(LampAction::Dimmer), [(1, true, Some(70))]);
     }
 }

@@ -10,4 +10,5 @@ objc2-foundation.workspace = true
 objc2-metal.workspace = true
 
 [dev-dependencies]
+cockpit-config.workspace = true
 png = "0.17"

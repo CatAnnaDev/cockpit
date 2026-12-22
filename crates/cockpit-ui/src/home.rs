@@ -6,16 +6,11 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::dashboard::{Cue, Press};
 use crate::font::Face;
 use crate::lamps::{LampBoard, name};
-use crate::theme::{AMBER, MUTED, PANEL, PRESSED, RAISED, TEXT};
+use crate::theme::Palette;
 
-pub const LAMPS: Rect = Rect::new(14.0, 42.0, 240.0, 358.0);
-const LOOKS: Rect = Rect::new(262.0, 42.0, 460.0, 358.0);
-const LEFT: f32 = LOOKS.x + 14.0;
-const INNER: f32 = LOOKS.w - 28.0;
-const TARGETS_Y: f32 = LOOKS.y + 12.0;
-const COLORS_Y: f32 = LOOKS.y + 62.0;
-const WHITES_Y: f32 = LOOKS.y + 126.0;
-const SCENES_Y: f32 = LOOKS.y + 188.0;
+const MARGIN: f32 = 12.0;
+const SECTION_GAP: f32 = 16.0;
+const WEIGHTS: [f32; 4] = [34.0, 50.0, 48.0, 154.0];
 const GAP: f32 = 8.0;
 
 const COLORS: [[u8; 3]; 8] = [
@@ -34,7 +29,7 @@ const WHITES: [(u16, &str, Color); 4] = [
     (4000, "Neutral", Color::hex(0xffeeda)),
     (6500, "Cool", Color::hex(0xd6e6ff)),
 ];
-const SCENES: [(u16, &str); 12] = [
+pub const SCENES: [(u16, &str); 12] = [
     (6, "Cozy"),
     (16, "Relax"),
     (15, "Focus"),
@@ -50,50 +45,92 @@ const SCENES: [(u16, &str); 12] = [
 ];
 
 #[derive(Default)]
-pub struct HomePage {
+pub struct LookBoard {
     target: Option<Ipv4Addr>,
 }
 
-fn column(index: usize, count: usize, y: f32, height: f32) -> Rect {
-    let width = (INNER - GAP * (count - 1) as f32) / count as f32;
-    Rect::new(LEFT + index as f32 * (width + GAP), y, width, height)
+struct Sections {
+    width: f32,
+    bands: [Option<(f32, f32)>; 4],
 }
 
-fn scene_rect(index: usize) -> Rect {
-    column(index % 4, 4, SCENES_Y + (index / 4) as f32 * 54.0, 46.0)
+impl Sections {
+    fn new(area: Rect, visible: [bool; 4]) -> Self {
+        let shown = || visible.iter().zip(WEIGHTS).filter(|(visible, _)| **visible);
+        let gaps = SECTION_GAP * shown().count().saturating_sub(1) as f32;
+        let total: f32 = shown().map(|(_, weight)| weight).sum();
+        let unit = (area.h - 2.0 * MARGIN - gaps).max(0.0) / total.max(1.0);
+        let mut y = MARGIN;
+        let bands = std::array::from_fn(|index| {
+            visible[index].then(|| {
+                let band = (y, WEIGHTS[index] * unit);
+                y += band.1 + SECTION_GAP;
+                band
+            })
+        });
+        Self { width: area.w - 28.0, bands }
+    }
+
+    fn cell(&self, section: usize, index: usize, columns: usize, rows: usize) -> Option<Rect> {
+        let (y, height) = self.bands[section]?;
+        let width = (self.width - GAP * (columns - 1) as f32) / columns as f32;
+        let height = (height - GAP * (rows - 1) as f32) / rows as f32;
+        let (column, row) = ((index % columns) as f32, (index / columns) as f32);
+        Some(Rect::new(14.0 + column * (width + GAP), y + row * (height + GAP), width, height))
+    }
+
+    fn target(&self, index: usize, lamps: usize) -> Option<Rect> {
+        self.cell(0, index, lamps + 1, 1)
+    }
+
+    fn color(&self, index: usize) -> Option<Rect> {
+        self.cell(1, index, COLORS.len(), 1)
+    }
+
+    fn white(&self, index: usize) -> Option<Rect> {
+        self.cell(2, index, WHITES.len(), 1)
+    }
+
+    fn scene(&self, index: usize) -> Option<Rect> {
+        let columns = if self.width < 260.0 { 2 } else { 4 };
+        self.cell(3, index, columns, SCENES.len() / columns)
+    }
+
+    fn look_at(&self, x: f32, y: f32) -> Option<Look> {
+        let hit = |area: Option<Rect>| area.is_some_and(|area| area.contains(x, y));
+        let color = (0..COLORS.len()).find(|&index| hit(self.color(index)));
+        let white = (0..WHITES.len()).find(|&index| hit(self.white(index)));
+        let scene = (0..SCENES.len()).find(|&index| hit(self.scene(index)));
+        color
+            .map(|index| Look::Color(COLORS[index]))
+            .or(white.map(|index| Look::White(WHITES[index].0)))
+            .or(scene.map(|index| Look::Scene(SCENES[index].0)))
+    }
 }
 
-fn look_at(x: f32, y: f32) -> Option<Look> {
-    let color = (0..COLORS.len()).find(|&i| column(i, COLORS.len(), COLORS_Y, 50.0).contains(x, y));
-    let white = (0..WHITES.len()).find(|&i| column(i, WHITES.len(), WHITES_Y, 48.0).contains(x, y));
-    let scene = (0..SCENES.len()).find(|&i| scene_rect(i).contains(x, y));
-    color
-        .map(|index| Look::Color(COLORS[index]))
-        .or(white.map(|index| Look::White(WHITES[index].0)))
-        .or(scene.map(|index| Look::Scene(SCENES[index].0)))
-}
-
-impl HomePage {
-    fn selected(&self, lamps: &LampBoard) -> Option<Ipv4Addr> {
-        self.target.filter(|target| lamps.addresses().any(|ip| ip == *target))
+impl LookBoard {
+    fn selected(&self, lamps: &LampBoard, visible: [bool; 4]) -> Option<Ipv4Addr> {
+        self.target.filter(|target| visible[0] && lamps.addresses().any(|ip| ip == *target))
     }
 
     pub fn tap(
         &mut self,
-        x: f32,
-        y: f32,
+        (area, visible): (Rect, [bool; 4]),
+        (x, y): (f32, f32),
         lamps: &mut LampBoard,
         now: f64,
         outbox: &mut Vec<ToMac>,
     ) -> Option<Cue> {
+        let sections = Sections::new(area, visible);
         let count = lamps.addresses().len();
-        let target = (0..=count).find(|&i| column(i, count + 1, TARGETS_Y, 40.0).contains(x, y));
+        let target = (0..=count)
+            .find(|&index| sections.target(index, count).is_some_and(|area| area.contains(x, y)));
         if let Some(index) = target {
             self.target = index.checked_sub(1).and_then(|index| lamps.addresses().nth(index));
             return Some(Cue::Tap);
         }
-        let look = look_at(x, y)?;
-        let selected = self.selected(lamps);
+        let look = sections.look_at(x, y)?;
+        let selected = self.selected(lamps, visible);
         let targets: Vec<_> =
             lamps.addresses().filter(|&ip| selected.is_none_or(|target| target == ip)).collect();
         for &ip in &targets {
@@ -102,45 +139,49 @@ impl HomePage {
         (!targets.is_empty()).then_some(Cue::Tap)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, lamps: &LampBoard, press: Press<'_>) {
-        lamps.draw(canvas, LAMPS);
-        canvas.rounded(LOOKS, 8.0, PANEL);
-        let selected = self.selected(lamps);
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        (area, visible): (Rect, [bool; 4]),
+        lamps: &LampBoard,
+        press: Press<'_>,
+    ) {
+        let Palette { raised, text, muted, accent, radius, .. } = canvas.palette;
+        let sections = Sections::new(area, visible);
+        let selected = self.selected(lamps, visible);
         let count = lamps.addresses().len();
-        let targets = std::iter::once(None).chain(lamps.addresses().map(Some));
-        for (index, target) in targets.enumerate() {
-            let area = column(index, count + 1, TARGETS_Y, 34.0);
+        let shrink = |area: Rect| if press.is_on(area) { area.inset(3.0) } else { area };
+        for (index, target) in std::iter::once(None).chain(lamps.addresses().map(Some)).enumerate()
+        {
+            let Some(area) = sections.target(index, count) else { break };
             let active = target == selected;
-            canvas.rounded(area, 6.0, if active { AMBER.alpha(0.24) } else { RAISED });
+            canvas.rounded(area, radius * 0.75, if active { accent.alpha(0.24) } else { raised });
             let label = target.map_or_else(|| "All".to_owned(), name);
-            let color = if active { AMBER } else { TEXT };
-            canvas.text_centered(Face::Body, area.x + area.w / 2.0, area.y + 22.0, color, &label);
+            draw_label(canvas, area, if active { accent } else { text }, &label);
         }
         for (index, &rgb) in COLORS.iter().enumerate() {
-            let area = column(index, COLORS.len(), COLORS_Y, 50.0);
-            let area = if press.is_on(area) { area.inset(3.0) } else { area };
-            canvas.rounded(area, 8.0, Color::rgb(rgb).alpha(0.9));
+            let Some(area) = sections.color(index) else { break };
+            canvas.rounded(shrink(area), radius, Color::rgb(rgb).alpha(0.9));
         }
         for (index, (_, label, color)) in WHITES.iter().enumerate() {
-            let area = column(index, WHITES.len(), WHITES_Y, 48.0);
-            let area = if press.is_on(area) { area.inset(3.0) } else { area };
-            canvas.rounded(area, 8.0, *color);
-            let ink = Color::hex(0x1b1610);
-            canvas.text_centered(Face::Body, area.x + area.w / 2.0, area.y + 29.0, ink, label);
+            let Some(area) = sections.white(index) else { break };
+            canvas.rounded(shrink(area), radius, *color);
+            draw_label(canvas, area, Color::hex(0x1b1610), label);
         }
         for (index, (_, label)) in SCENES.iter().enumerate() {
-            let area = scene_rect(index);
-            canvas.rounded(area, 8.0, if press.is_on(area) { PRESSED } else { RAISED });
-            canvas.text_centered(Face::Body, area.x + area.w / 2.0, area.y + 28.0, TEXT, label);
+            let Some(area) = sections.scene(index) else { break };
+            canvas.button(area, press.is_on(area));
+            draw_label(canvas, area, text, label);
         }
-        if count == 0 {
-            canvas.text_centered(
-                Face::Small,
-                LOOKS.x + LOOKS.w / 2.0,
-                COLORS_Y - 6.0,
-                MUTED,
-                "Scenes unlock as soon as a lamp answers",
-            );
+        if count == 0
+            && let Some((y, height)) = sections.bands[0]
+        {
+            let hint = "Scenes unlock as soon as a lamp answers";
+            canvas.text_centered(Face::Small, area.w / 2.0, y + height + 12.0, muted, hint);
         }
     }
+}
+
+fn draw_label(canvas: &mut Canvas, area: Rect, color: Color, label: &str) {
+    canvas.label(Face::Body, area, 6.0, color, label);
 }

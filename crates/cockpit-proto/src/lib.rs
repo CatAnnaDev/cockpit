@@ -1,3 +1,5 @@
+mod icon;
+mod layout;
 mod secure;
 
 use std::io::{self, Read, Write};
@@ -7,12 +9,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const PORT: u16 = 7878;
+pub use icon::Icon;
+pub use layout::{
+    Action, Area, Hold, Kind, LampAction, Layout, MAX_PAGES, MAX_WIDGETS, Metric, MetricStyle,
+    Page, Rgb, SCALES, SCREEN, SoundAction, SystemAction, TextSize, Theme, Widget,
+};
 pub use secure::{Key, SecureReader, SecureWriter, accept, connect};
 
 pub const WIRELESS_PORT: u16 = 7880;
 pub const LAUNCHER_PORT: u16 = 7879;
 pub const LAUNCHED: u8 = 0;
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 7;
 const HEADER: usize = 4;
 const MAX_FRAME: usize = 1 << 20;
 
@@ -31,6 +38,8 @@ pub enum ToPhone {
     Notice(String),
     Pair(Key),
     Web(Web),
+    Layout { revision: u32, layout: Layout },
+    Output { revision: u32, slot: Slot, text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,10 +51,17 @@ pub enum ToMac {
     Media(MediaCommand),
     SetLevel { channel: Channel, level: f32 },
     SetMuted { channel: Channel, muted: bool },
-    Press { revision: u32, key: MacroKey },
+    Press { revision: u32, key: MacroKey, hold: bool },
+    Trigger { revision: u32, slot: Slot, hold: bool },
     WatchWeb(bool),
     ShowTab(TabId),
     Video { tab: TabId, command: VideoCommand },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Slot {
+    pub page: u8,
+    pub widget: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +120,7 @@ pub struct Web {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Look {
     Color([u8; 3]),
     White(u16),
@@ -111,6 +128,7 @@ pub enum Look {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaCommand {
     Toggle,
     Next,
@@ -166,8 +184,34 @@ pub struct Audio {
 pub struct Macros {
     pub revision: u32,
     pub profile: String,
-    pub buttons: Vec<String>,
-    pub actions: Vec<String>,
+    pub buttons: Vec<KeyCap>,
+    pub actions: Vec<KeyCap>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldMode {
+    #[default]
+    None,
+    Once,
+    Repeat,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyCap {
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub color: Option<Rgb>,
+    pub hold: HoldMode,
+}
+
+impl From<Option<&Hold>> for HoldMode {
+    fn from(hold: Option<&Hold>) -> Self {
+        match hold {
+            None => Self::None,
+            Some(Hold::Repeat) => Self::Repeat,
+            Some(Hold::Action(_)) => Self::Once,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
