@@ -39,7 +39,7 @@ rustup target add aarch64-apple-ios
 | Macropad | Add `~/.cargo/bin/cockpit` in Privacy & Security > Accessibility, turn it on |
 | Safari tabs | Open the Safari page on the phone, accept the prompt on the Mac |
 | Safari videos | Safari > Settings > Advanced > Show features for web developers, then Developer > Allow JavaScript from Apple Events |
-| Builds | Use `cockpit cargo build` instead of `cargo build` |
+| Builds | Add the line from [Builds](#builds) to `~/.zshrc` |
 
 ### Problems
 
@@ -140,11 +140,15 @@ WiZ lamps: colors, whites, scenes. All lamps or one.
 
 ## Builds
 
+Add to `~/.zshrc`, then open a new terminal:
+
 ```sh
-cockpit cargo build
+command -v cockpit >/dev/null && eval "$(cockpit shell)"
 ```
 
-Live progress on the phone, vibration at the end. Lamps pulse red on failure.
+Every `cargo build`, `run`, `test`, `check` and `clippy` shows on the phone, with a vibration at the end. Lamps pulse red on failure.
+
+Without it: `cockpit cargo build`.
 
 ## Config
 

@@ -334,14 +334,24 @@ fn relay_builds(listener: UnixListener, hub: SharedHub) {
         thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             let mut scratch = Vec::new();
+            let mut running = None;
             while let Ok(build) = read_frame::<Build>(&mut reader, &mut scratch) {
                 let mut hub = lock(&hub);
+                running = (build.state == BuildState::Running).then(|| build.clone());
                 if build.state == BuildState::Failed
+                    && !build::is_cancelled(&build)
                     && hub.macros.as_ref().is_some_and(MacroPad::alerts_lamps)
                     && let Some(lamps) = &hub.lamps
                 {
                     let _ = lamps.send(LampCommand::Alert);
                 }
+                if let Some(phone) = &hub.phone {
+                    let _ = phone.send(ToPhone::Build(build.clone()));
+                }
+                hub.last_build = Some(build);
+            }
+            if let Some(build) = running.map(build::cancelled) {
+                let mut hub = lock(&hub);
                 if let Some(phone) = &hub.phone {
                     let _ = phone.send(ToPhone::Build(build.clone()));
                 }
@@ -421,8 +431,12 @@ fn main() -> ExitCode {
         None | Some("run") => run_agent(),
         Some("dump") => Ok(dump()),
         Some("cargo") => build::run(&arguments[1..]),
+        Some("shell") => {
+            println!("{}", build::SHELL);
+            Ok(ExitCode::SUCCESS)
+        }
         Some(_) => {
-            eprintln!("usage: cockpit [run | dump | cargo <arguments>]");
+            eprintln!("usage: cockpit [run | dump | shell | cargo <arguments>]");
             Ok(ExitCode::from(2))
         }
     };
