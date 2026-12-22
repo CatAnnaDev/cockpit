@@ -7,13 +7,16 @@ mod keyboard;
 mod lamps;
 mod macros;
 mod media;
+mod pairing;
 mod processes;
 mod system;
 mod usbmux;
+mod web;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,23 +31,47 @@ use cockpit_proto::{
 
 use crate::lamps::LampCommand;
 use crate::macros::MacroPad;
+use crate::pairing::Pairing;
 use crate::processes::ProcessSampler;
 use crate::system::{StatsSampler, ThermalSampler};
+use crate::web::WebControl;
 
 const STATS_INTERVAL: Duration = Duration::from_millis(100);
 const CONTROL_INTERVAL: Duration = Duration::from_millis(300);
 const SLOW_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(1500);
+const WIRELESS_INTERVAL: Duration = Duration::from_secs(3);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct Hub {
+    session: u64,
+    connection: Option<ActiveConnection>,
     phone: Option<Sender<ToPhone>>,
     lamps: Option<Sender<LampCommand>>,
     macros: Option<MacroPad>,
     last_build: Option<Build>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Usb,
+    Wireless,
+}
+
+struct ActiveConnection {
+    route: Route,
+    close: Box<dyn Fn() + Send>,
+}
+
+struct Connection {
+    route: Route,
+    reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    close: Box<dyn Fn() + Send>,
+    pairing: Option<Pairing>,
 }
 
 type SharedHub = Arc<Mutex<Hub>>;
@@ -113,11 +140,12 @@ fn watch_controls(phone: &Sender<ToPhone>, macros: MacroPad) {
 }
 
 fn receive(
-    stream: UnixStream,
+    stream: Box<dyn Read + Send>,
     lamps: Sender<LampCommand>,
     phone: Sender<ToPhone>,
     macros: MacroPad,
 ) -> io::Result<()> {
+    let web = WebControl::new(phone.clone());
     let mut reader = BufReader::new(stream);
     let mut scratch = Vec::new();
     loop {
@@ -139,6 +167,9 @@ fn receive(
                 let _ = lamps.send(LampCommand::Look { ip, look });
             }
             ToMac::Media(command) => media::control(command),
+            ToMac::WatchWeb(enabled) => web.watch(enabled),
+            ToMac::ShowTab(tab) => web.show(tab),
+            ToMac::Video { tab, command } => web.control(tab, command),
             ToMac::SetLevel { channel, level } => {
                 audio::set_level(channel, level);
             }
@@ -154,7 +185,7 @@ fn receive(
     }
 }
 
-fn transmit(mut stream: UnixStream, messages: Receiver<ToPhone>) -> io::Result<()> {
+fn transmit(mut stream: Box<dyn Write + Send>, messages: Receiver<ToPhone>) -> io::Result<()> {
     let mut scratch = Vec::new();
     for message in messages {
         write_frame(&mut stream, &message, &mut scratch)?;
@@ -162,16 +193,52 @@ fn transmit(mut stream: UnixStream, messages: Receiver<ToPhone>) -> io::Result<(
     Ok(())
 }
 
-fn open_app(device: u64) -> io::Result<UnixStream> {
+fn read_host(stream: &mut impl Read) -> io::Result<String> {
+    match read_frame(stream, &mut Vec::new())? {
+        ToMac::Ready { version: VERSION, host } => Ok(host),
+        _ => Err(io::Error::other("the iPhone app and the agent have different versions")),
+    }
+}
+
+fn open_usb(device: u64) -> io::Result<Connection> {
     let mut stream = usbmux::connect(device, PORT)?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    match read_frame(&mut stream, &mut Vec::new())? {
-        ToMac::Ready { version: VERSION } => {}
-        _ => return Err(io::Error::other("the iPhone app and the agent have different versions")),
-    }
+    let host = read_host(&mut stream)?;
     stream.set_read_timeout(None)?;
-    Ok(stream)
+    let pairing = Pairing::with_host(&host)
+        .inspect_err(|error| eprintln!("wireless pairing: {error}"))
+        .ok();
+    let closer = stream.try_clone()?;
+    Ok(Connection {
+        route: Route::Usb,
+        reader: Box::new(stream.try_clone()?),
+        writer: Box::new(stream),
+        close: Box::new(move || {
+            let _ = closer.shutdown(Shutdown::Both);
+        }),
+        pairing,
+    })
+}
+
+fn open_wireless(pairing: &Pairing) -> io::Result<Connection> {
+    let stream = pairing.reach()?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    let closer = stream.try_clone()?;
+    let (mut reader, writer) = cockpit_proto::connect(stream, &pairing.key)?;
+    read_host(&mut reader)?;
+    closer.set_read_timeout(None)?;
+    Ok(Connection {
+        route: Route::Wireless,
+        reader: Box::new(reader),
+        writer: Box::new(writer),
+        close: Box::new(move || {
+            let _ = closer.shutdown(Shutdown::Both);
+        }),
+        pairing: None,
+    })
 }
 
 fn launch_app(device: u64) -> io::Result<bool> {
@@ -182,40 +249,65 @@ fn launch_app(device: u64) -> io::Result<bool> {
     Ok(status[0] == LAUNCHED)
 }
 
-fn serve_phone(stream: UnixStream, hub: &SharedHub) -> io::Result<()> {
+fn serve_phone(connection: Connection, hub: &SharedHub) -> io::Result<()> {
+    let Connection { route, reader, writer, close, pairing } = connection;
     let (phone, messages) = channel();
     let (lamp_commands, lamp_queue) = channel();
     let macros = MacroPad::new();
     let _ = phone.send(ToPhone::Hello(system::host()));
-    {
+    if let Some(pairing) = pairing {
+        let _ = phone.send(ToPhone::Pair(pairing.key));
+    }
+    let session = {
         let mut hub = lock(hub);
+        if let Some(previous) = hub.connection.take() {
+            (previous.close)();
+        }
         if let Some(build) = &hub.last_build {
             let _ = phone.send(ToPhone::Build(build.clone()));
         }
+        hub.session += 1;
+        hub.connection = Some(ActiveConnection { route, close });
         hub.phone = Some(phone.clone());
         hub.lamps = Some(lamp_commands.clone());
         hub.macros = Some(macros.clone());
-    }
+        hub.session
+    };
     spawn_samplers(&phone);
     watch_controls(&phone, macros.clone());
     let notices = phone.clone();
     thread::spawn(move || lamps::run(lamp_queue, phone));
-    let incoming = stream.try_clone()?;
+    let incoming = hub.clone();
     thread::spawn(move || {
-        let shutdown = incoming.try_clone();
-        let _ = receive(incoming, lamp_commands, notices, macros);
-        if let Ok(stream) = shutdown {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
+        let _ = receive(reader, lamp_commands, notices, macros);
+        end_session(&incoming, session);
     });
-    let result = transmit(stream, messages);
-    {
-        let mut hub = lock(hub);
-        hub.phone = None;
-        hub.lamps = None;
-        hub.macros = None;
-    }
+    let result = transmit(writer, messages);
+    end_session(hub, session);
     result
+}
+
+fn end_session(hub: &SharedHub, session: u64) {
+    let mut hub = lock(hub);
+    if hub.session != session {
+        return;
+    }
+    if let Some(connection) = hub.connection.take() {
+        (connection.close)();
+    }
+    hub.phone = None;
+    hub.lamps = None;
+    hub.macros = None;
+}
+
+fn start_session(connection: Connection, hub: &SharedHub) {
+    let route = connection.route;
+    let hub = hub.clone();
+    println!("iPhone connected: {route:?}");
+    thread::spawn(move || {
+        let reason = serve_phone(connection, &hub);
+        println!("iPhone disconnected: {route:?}, {reason:?}");
+    });
 }
 
 fn relay_builds(listener: UnixListener, hub: SharedHub) {
@@ -251,23 +343,33 @@ fn run_agent() -> io::Result<ExitCode> {
     let hub = SharedHub::default();
     let relay = hub.clone();
     thread::spawn(move || relay_builds(listener, relay));
-    println!("waiting for the iPhone on USB");
+    println!("waiting for the iPhone");
     let mut opened = HashSet::new();
+    let mut searched_at: Option<Instant> = None;
     loop {
         let devices = usbmux::devices().unwrap_or_default();
         opened.retain(|device| devices.contains(device));
+        let route = || lock(&hub).connection.as_ref().map(|connection| connection.route);
         for device in devices {
-            if let Ok(stream) = open_app(device) {
+            if route() == Some(Route::Usb) {
+                break;
+            }
+            if let Ok(connection) = open_usb(device) {
                 opened.insert(device);
-                println!("iPhone connected");
-                let reason = serve_phone(stream, &hub);
-                println!("iPhone disconnected: {reason:?}");
+                start_session(connection, &hub);
             } else if !opened.contains(&device) && launch_app(device).unwrap_or(false) {
                 opened.insert(device);
                 println!("opened Cockpit on the iPhone");
             }
         }
         thread::sleep(RETRY_INTERVAL);
+        if route().is_none() && searched_at.is_none_or(|at| at.elapsed() >= WIRELESS_INTERVAL) {
+            if let Some(Ok(connection)) = Pairing::load().map(|pairing| open_wireless(&pairing)) {
+                start_session(connection, &hub);
+                thread::sleep(RETRY_INTERVAL);
+            }
+            searched_at = Some(Instant::now());
+        }
     }
 }
 
@@ -277,6 +379,8 @@ fn dump() -> ExitCode {
     println!("{:?}", system::host());
     spawn_samplers(&phone);
     watch_controls(&phone, MacroPad::new());
+    let web = WebControl::new(phone.clone());
+    web.watch(true);
     thread::spawn(move || lamps::run(queue, phone));
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut stats_seen = 0;

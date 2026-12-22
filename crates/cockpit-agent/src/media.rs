@@ -41,7 +41,7 @@ impl Drop for Watcher {
     }
 }
 
-fn osascript(script: &str) -> Command {
+pub fn osascript(script: &str) -> Command {
     let mut command = Command::new("/usr/bin/osascript");
     command.args(["-l", "JavaScript", "-e", script]).stdin(Stdio::null()).stderr(Stdio::null());
     command
@@ -91,6 +91,8 @@ pub fn control(command: MediaCommand) {
         MediaCommand::Toggle => "$.MRMediaRemoteSendCommand(2, $())".to_owned(),
         MediaCommand::Next => "$.MRMediaRemoteSendCommand(4, $())".to_owned(),
         MediaCommand::Previous => "$.MRMediaRemoteSendCommand(5, $())".to_owned(),
+        MediaCommand::Shuffle => "$.MRMediaRemoteSendCommand(6, $())".to_owned(),
+        MediaCommand::Repeat => "$.MRMediaRemoteSendCommand(7, $())".to_owned(),
         MediaCommand::Seek(seconds) if seconds.is_finite() => {
             format!("$.MRMediaRemoteSetElapsedTime({:.3})", seconds.max(0.0))
         }

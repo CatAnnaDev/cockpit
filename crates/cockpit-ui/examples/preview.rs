@@ -7,8 +7,7 @@ use std::time::Instant;
 
 use cockpit_proto::{
     Artwork, Audio, AudioDevice, Build, BuildState, Host, Lamp, Look, Macros, Media, Process, Stats,
-    Thermals, ToPhone,
-};
+    Thermals, ToPhone, Tab, TabId, Video, Web, WebAccess};
 use cockpit_ui::{Canvas, Dashboard, FontAtlas, PIXEL_FORMAT, Renderer, Touch, TouchPhase, WIDTH};
 use objc2_metal::{
     MTLCommandBuffer, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLRegion, MTLSize,
@@ -97,6 +96,32 @@ fn feed(dashboard: &mut Dashboard) {
     let output = AudioDevice { name: "Speakers".into(), level: Some(0.46), muted: Some(false) };
     let input = AudioDevice { name: "USB Microphone".into(), level: Some(0.94), muted: Some(false) };
     dashboard.apply(ToPhone::Audio(Audio { output, input }), 65.0);
+    let sites = [
+        ("A video title long enough to wrap onto a second line", "youtube.com"),
+        ("The Rust Programming Language", "doc.rust-lang.org"),
+        ("Metal shading language guide", "developer.apple.com"),
+        ("Pull requests", "github.com"),
+        ("Weather", "weather.example"),
+    ];
+    let tabs = sites.into_iter().zip(1..).map(|((title, site), index)| Tab {
+        id: TabId { window: 1, index },
+        title: title.into(),
+        site: site.into(),
+        active: index == 1,
+    });
+    let video = Video {
+        tab: TabId { window: 1, index: 1 },
+        title: sites[0].0.into(),
+        site: sites[0].1.into(),
+        playing: true,
+        elapsed: 1483.0,
+        duration: 2931.0,
+        volume: 0.7,
+        muted: false,
+        speed: 1.25,
+    };
+    let web = Web { access: WebAccess::Full, tabs: tabs.collect(), video: Some(video) };
+    dashboard.apply(ToPhone::Web(web), 65.0);
     let list = |labels: &[&str]| labels.iter().map(|&label| label.to_owned()).collect();
     let macros = Macros {
         revision: 1,
@@ -144,7 +169,7 @@ fn main() {
     descriptor.setStorageMode(MTLStorageMode::Shared);
     let target = device.newTextureWithDescriptor(&descriptor).expect("target");
 
-    for scene in ["waiting", "live", "building", "failed", "media", "macros", "home"] {
+    for scene in ["waiting", "live", "building", "failed", "media", "safari", "macros", "home"] {
         let mut dashboard = Dashboard::default();
         if scene != "waiting" {
             feed(&mut dashboard);
@@ -156,8 +181,9 @@ fn main() {
                 }
             }
             "media" => dashboard.show_page(1),
-            "macros" => dashboard.show_page(2),
-            "home" => dashboard.show_page(3),
+            "safari" => dashboard.show_page(2),
+            "macros" => dashboard.show_page(3),
+            "home" => dashboard.show_page(4),
             "building" => {
                 dashboard.apply(ToPhone::Build(build(BuildState::Running)), 65.0);
             }

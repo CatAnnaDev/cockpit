@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>dev.catanna.cockpit</string>
+	<key>CFBundleName</key><string>Cockpit</string>
+	<key>NSAppleEventsUsageDescription</key><string>Cockpit shows Safari tabs and controls videos from the iPhone.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Cockpit talks to the paired iPhone and to WiZ lamps on the local network.</string>
+</dict>
+</plist>

@@ -1,20 +1,23 @@
-use cockpit_proto::{Artwork, Process, ToMac, ToPhone};
+use cockpit_proto::{Artwork, Process, TabId, ToMac, ToPhone};
 
 use crate::canvas::{Canvas, Rect};
 use crate::font::Face;
 use crate::home::{self, HomePage};
 use crate::lamps::{LampBoard, LampTouch};
 use crate::macros::MacroPage;
-use crate::media::{MediaPage, SliderTouch};
+use crate::media::{Control, MediaPage};
+use crate::slider::SliderTouch;
 use crate::system::{self, SystemPage};
 use crate::theme::{AMBER, MUTED, RAISED, TEXT};
+use crate::web::{TabScroll, VideoSlider, WebPage};
 use crate::{HEIGHT, WIDTH};
 
 const SYSTEM: usize = 0;
 const MEDIA: usize = 1;
-const MACROS: usize = 2;
-const HOME: usize = 3;
-const PAGES: usize = 4;
+const WEB: usize = 2;
+const MACROS: usize = 3;
+const HOME: usize = 4;
+const PAGES: usize = 5;
 const SWIPE_THRESHOLD: f32 = 12.0;
 const FLICK_SPEED: f32 = 350.0;
 const LIGHT_PRESS: f32 = 0.3;
@@ -74,7 +77,9 @@ enum Gesture {
         speed: f32,
     },
     Lamp(LampTouch),
-    Slider(SliderTouch),
+    Slider(SliderTouch<Control>),
+    Video(TabId, SliderTouch<VideoSlider>),
+    Tabs(TabScroll),
 }
 
 #[derive(Default)]
@@ -93,6 +98,8 @@ pub struct Dashboard {
     connected: bool,
     system: SystemPage,
     media: MediaPage,
+    web: WebPage,
+    watching_web: bool,
     macros: MacroPage,
     home: HomePage,
     lamps: LampBoard,
@@ -115,6 +122,15 @@ impl Dashboard {
     pub fn show_page(&mut self, page: usize) {
         let page = page.min(PAGES - 1);
         self.pager = Pager { page, position: page as f32 };
+        self.watch_web();
+    }
+
+    fn watch_web(&mut self) {
+        let wanted = self.connected && self.pager.page == WEB;
+        if wanted != self.watching_web {
+            self.watching_web = wanted;
+            self.outbox.push(ToMac::WatchWeb(wanted));
+        }
     }
 
     pub fn take_commands(&mut self) -> std::vec::Drain<'_, ToMac> {
@@ -131,6 +147,7 @@ impl Dashboard {
                 self.disconnect();
                 self.system = SystemPage::connect(host, self.system.dismissed());
                 self.connected = true;
+                self.watch_web();
             }
             ToPhone::Stats(stats) => self.system.push_stats(stats, now),
             ToPhone::Thermals(thermals) => self.system.set_thermals(thermals),
@@ -151,6 +168,8 @@ impl Dashboard {
                 self.artwork = artwork;
             }
             ToPhone::Audio(audio) => self.media.set_audio(audio),
+            ToPhone::Web(web) => self.web.update(web, now),
+            ToPhone::Pair(_) => {}
             ToPhone::Macros(macros) => self.macros.update(macros),
             ToPhone::Notice(text) => {
                 self.notify(text, now);
@@ -198,6 +217,11 @@ impl Dashboard {
         {
             return Gesture::Slider(slider);
         }
+        if self.pager.page == WEB
+            && let Some((tab, slider)) = self.web.begin(x, y)
+        {
+            return Gesture::Video(tab, slider);
+        }
         let process = (self.pager.page == SYSTEM)
             .then(|| self.system.process_at(x, y, now).cloned())
             .flatten();
@@ -206,7 +230,7 @@ impl Dashboard {
 
     fn moved(&mut self, touch: Touch, now: f64) -> Option<Cue> {
         match &mut self.gesture {
-            Gesture::Pending { x, process, depth, .. } => {
+            Gesture::Pending { x, y, process, depth } => {
                 if (touch.x - *x).abs() > SWIPE_THRESHOLD {
                     self.gesture = Gesture::Swipe {
                         start: touch.x,
@@ -214,6 +238,13 @@ impl Dashboard {
                         last: (touch.x, now),
                         speed: 0.0,
                     };
+                    return None;
+                }
+                if self.pager.page == WEB
+                    && (touch.y - *y).abs() > SWIPE_THRESHOLD
+                    && let Some(scroll) = self.web.begin_scroll(*x, *y)
+                {
+                    self.gesture = Gesture::Tabs(scroll);
                     return None;
                 }
                 let held = process.as_ref()?;
@@ -242,6 +273,14 @@ impl Dashboard {
                 self.media.drag(slider, touch.x, now, false, &mut self.outbox);
                 None
             }
+            Gesture::Video(tab, slider) => {
+                self.web.drag(*tab, slider, touch.x, now, false, &mut self.outbox);
+                None
+            }
+            Gesture::Tabs(scroll) => {
+                self.web.scroll(scroll, touch.y);
+                None
+            }
             Gesture::Idle => None,
         }
     }
@@ -260,7 +299,11 @@ impl Dashboard {
                 self.media.drag(&mut slider, touch.x, now, true, &mut self.outbox);
                 Some(Cue::Tap)
             }
-            Gesture::Idle => None,
+            Gesture::Video(tab, mut slider) => {
+                self.web.drag(tab, &mut slider, touch.x, now, true, &mut self.outbox);
+                Some(Cue::Tap)
+            }
+            Gesture::Tabs(_) | Gesture::Idle => None,
         }
     }
 
@@ -272,12 +315,14 @@ impl Dashboard {
             position.round()
         };
         self.pager.page = target.clamp(0.0, (PAGES - 1) as f32) as usize;
+        self.watch_web();
     }
 
     fn tap(&mut self, x: f32, y: f32, now: f64) -> Option<Cue> {
         match self.pager.page {
             SYSTEM => self.system.tap(x, y, now, &mut self.outbox),
-            MEDIA => self.media.tap(x, y, &mut self.outbox),
+            MEDIA => self.media.tap(x, y, now, &mut self.outbox),
+            WEB => self.web.tap(x, y, now, &mut self.outbox),
             MACROS => self.macros.tap(x, y, &mut self.outbox),
             _ => self.home.tap(x, y, &mut self.lamps, now, &mut self.outbox),
         }
@@ -315,6 +360,7 @@ impl Dashboard {
             match page {
                 SYSTEM => self.system.draw(canvas, &self.lamps, press, now),
                 MEDIA => self.media.draw(canvas, press, now),
+                WEB => self.web.draw(canvas, press, now),
                 MACROS => self.macros.draw(canvas, press),
                 _ => self.home.draw(canvas, &self.lamps, press),
             }
@@ -352,7 +398,7 @@ fn draw_waiting(canvas: &mut Canvas, now: f64) {
     canvas.rounded(Rect::new(x - 90.0, y + 34.0, 180.0, 2.0), 1.0, RAISED);
     canvas.rounded(Rect::new(x - 20.0 + sweep * 70.0, y + 34.0, 40.0, 2.0), 1.0, AMBER);
     canvas.text_centered(Face::Title, x, y - 8.0, TEXT, "Waiting for the Mac");
-    canvas.text_centered(Face::Body, x, y + 14.0, MUTED, "Plug in the cable and start cockpit");
+    canvas.text_centered(Face::Body, x, y + 14.0, MUTED, "Plug in the cable once, then the same Wi-Fi is enough");
 }
 
 #[cfg(test)]
@@ -360,7 +406,8 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use cockpit_proto::{
-        Audio, AudioDevice, Build, BuildState, Channel, Host, Lamp, Look, MacroKey, Macros,
+        Audio, AudioDevice, Build, BuildState, Channel, Host, Lamp, Look, MacroKey, Macros, Media,
+        MediaCommand, Tab, Video, VideoCommand, Web, WebAccess,
     };
 
     use super::*;
@@ -369,17 +416,20 @@ mod tests {
     const SECOND_ROW: (f32, f32) = (500.0, 104.0);
     const QUIT: (f32, f32) = (690.0, 80.0);
 
-    fn connected() -> Dashboard {
-        let mut dashboard = Dashboard::default();
-        let host = Host {
+    fn host() -> Host {
+        Host {
             version: 1,
             name: "mac".into(),
             chip: "M4".into(),
             efficiency_cores: 6,
             performance_cores: 4,
             memory_bytes: 1 << 34,
-        };
-        dashboard.apply(ToPhone::Hello(host), 0.0);
+        }
+    }
+
+    fn connected() -> Dashboard {
+        let mut dashboard = Dashboard::default();
+        dashboard.apply(ToPhone::Hello(host()), 0.0);
         dashboard
     }
 
@@ -481,6 +531,7 @@ mod tests {
         };
         dashboard.apply(ToPhone::Macros(macros), 0.0);
         dashboard.show_page(MACROS);
+        assert!(commands(&mut dashboard).is_empty());
         tap(&mut dashboard, (250.0, 120.0), 1.0);
         let press = ToMac::Press { revision: 4, key: MacroKey::Button(1) };
         assert_eq!(commands(&mut dashboard), [press]);
@@ -509,6 +560,94 @@ mod tests {
         tap(&mut dashboard, (690.0, 65.0), 2.0);
         tap(&mut dashboard, (290.0, 120.0), 3.0);
         assert_eq!(commands(&mut dashboard), [ToMac::SetLook { ip: second, look: red }]);
+    }
+
+    fn web(tabs: u32) -> Web {
+        let tab = |index| Tab {
+            id: TabId { window: 5, index },
+            title: format!("tab {index}"),
+            site: "example.com".into(),
+            active: index == 1,
+        };
+        let video = Video {
+            tab: TabId { window: 5, index: 2 },
+            title: "v".into(),
+            site: "example.com".into(),
+            playing: true,
+            elapsed: 100.0,
+            duration: 200.0,
+            volume: 1.0,
+            muted: false,
+            speed: 2.0,
+        };
+        Web { access: WebAccess::Full, tabs: (1..=tabs).map(tab).collect(), video: Some(video) }
+    }
+
+    #[test]
+    fn safari_is_watched_only_while_its_page_is_open() {
+        let mut dashboard = connected();
+        dashboard.show_page(WEB);
+        assert_eq!(commands(&mut dashboard), [ToMac::WatchWeb(true)]);
+        dashboard.disconnect();
+        assert!(commands(&mut dashboard).is_empty());
+        dashboard.apply(ToPhone::Hello(host()), 1.0);
+        assert_eq!(commands(&mut dashboard), [ToMac::WatchWeb(true)]);
+        dashboard.show_page(HOME);
+        assert_eq!(commands(&mut dashboard), [ToMac::WatchWeb(false)]);
+    }
+
+    #[test]
+    fn video_controls_target_the_tab_that_plays() {
+        let mut dashboard = connected();
+        dashboard.show_page(WEB);
+        dashboard.apply(ToPhone::Web(web(2)), 10.0);
+        commands(&mut dashboard);
+        let tab = TabId { window: 5, index: 2 };
+        let video = |command| ToMac::Video { tab, command };
+        tap(&mut dashboard, (360.0, 215.0), 14.95);
+        tap(&mut dashboard, (360.0, 215.0), 14.95);
+        let jumps = [120.0, 130.0].map(|at| video(VideoCommand::Seek(at)));
+        assert_eq!(commands(&mut dashboard), jumps);
+        tap(&mut dashboard, (28.0 + 204.0, 147.0), 16.0);
+        assert_eq!(commands(&mut dashboard), [video(VideoCommand::Seek(100.0))]);
+        tap(&mut dashboard, (60.0, 320.0), 17.0);
+        assert_eq!(commands(&mut dashboard), [video(VideoCommand::Speed(0.5))]);
+    }
+
+    #[test]
+    fn tabs_scroll_without_opening_one() {
+        let mut dashboard = connected();
+        dashboard.show_page(WEB);
+        dashboard.apply(ToPhone::Web(web(12)), 0.0);
+        commands(&mut dashboard);
+        send(&mut dashboard, TouchPhase::Began, 550.0, 300.0, 0.1, 1.0);
+        send(&mut dashboard, TouchPhase::Moved, 550.0, 280.0, 0.1, 1.1);
+        send(&mut dashboard, TouchPhase::Moved, 550.0, 210.0, 0.1, 1.2);
+        send(&mut dashboard, TouchPhase::Ended, 550.0, 210.0, 0.0, 1.3);
+        assert!(commands(&mut dashboard).is_empty());
+        tap(&mut dashboard, (550.0, 100.0), 2.0);
+        assert_eq!(commands(&mut dashboard), [ToMac::ShowTab(TabId { window: 5, index: 3 })]);
+    }
+
+    #[test]
+    fn music_jumps_accumulate_from_the_live_position() {
+        let mut dashboard = connected();
+        let media = Media {
+            application: "Music".into(),
+            title: "t".into(),
+            artist: "a".into(),
+            playing: true,
+            elapsed: 50.0,
+            duration: 200.0,
+            rate: 1.0,
+        };
+        dashboard.apply(ToPhone::Media(Some(media)), 0.0);
+        dashboard.show_page(MEDIA);
+        let forward = (280.0 + 4.0 * 61.7 + 20.0, 250.0);
+        tap(&mut dashboard, forward, 4.95);
+        tap(&mut dashboard, forward, 4.95);
+        let jumps = [65.0, 75.0].map(|at| ToMac::Media(MediaCommand::Seek(at)));
+        assert_eq!(commands(&mut dashboard), jumps);
     }
 
     #[test]

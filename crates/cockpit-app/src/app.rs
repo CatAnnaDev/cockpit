@@ -56,12 +56,17 @@ impl Scene {
                 Event::Disconnected => self.dashboard.disconnect(),
             }
         }
+        self.flush();
     }
 
     fn touch(&mut self, touch: Touch) {
         if let Some(cue) = self.dashboard.touch(touch, CACurrentMediaTime()) {
             self.play(cue);
         }
+        self.flush();
+    }
+
+    fn flush(&mut self) {
         for command in self.dashboard.take_commands() {
             self.link.send(&command);
         }

@@ -1,3 +1,5 @@
+mod secure;
+
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 
@@ -5,9 +7,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const PORT: u16 = 7878;
+pub use secure::{Key, SecureReader, SecureWriter, accept, connect};
+
+pub const WIRELESS_PORT: u16 = 7880;
 pub const LAUNCHER_PORT: u16 = 7879;
 pub const LAUNCHED: u8 = 0;
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 5;
 const HEADER: usize = 4;
 const MAX_FRAME: usize = 1 << 20;
 
@@ -24,11 +29,13 @@ pub enum ToPhone {
     Audio(Audio),
     Macros(Macros),
     Notice(String),
+    Pair(Key),
+    Web(Web),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToMac {
-    Ready { version: u16 },
+    Ready { version: u16, host: String },
     Kill { pid: i32, started_us: u64, force: bool },
     SetLamp { ip: Ipv4Addr, on: bool, dimming: Option<u8> },
     SetLook { ip: Ipv4Addr, look: Look },
@@ -36,6 +43,64 @@ pub enum ToMac {
     SetLevel { channel: Channel, level: f32 },
     SetMuted { channel: Channel, muted: bool },
     Press { revision: u32, key: MacroKey },
+    WatchWeb(bool),
+    ShowTab(TabId),
+    Video { tab: TabId, command: VideoCommand },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabId {
+    pub window: u32,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum VideoCommand {
+    Toggle,
+    Seek(f64),
+    Volume(f32),
+    Muted(bool),
+    Speed(f32),
+    PictureInPicture,
+    Fullscreen,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebAccess {
+    #[default]
+    Closed,
+    Denied,
+    Unscripted,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub title: String,
+    pub site: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Video {
+    pub tab: TabId,
+    pub title: String,
+    pub site: String,
+    pub playing: bool,
+    pub elapsed: f64,
+    pub duration: f64,
+    pub volume: f32,
+    pub muted: bool,
+    pub speed: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Web {
+    pub access: WebAccess,
+    pub tabs: Vec<Tab>,
+    pub video: Option<Video>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -50,6 +115,8 @@ pub enum MediaCommand {
     Toggle,
     Next,
     Previous,
+    Shuffle,
+    Repeat,
     Seek(f64),
 }
 

@@ -2,6 +2,8 @@
 
 ![](docs/media.png)
 
+![](docs/safari.png)
+
 ![](docs/macros.png)
 
 ![](docs/home.png)

@@ -13,6 +13,7 @@ wiz-proto = { path = "crates/wiz-proto" }
 wiz-net = { path = "crates/wiz-net" }
 serde_json = "1"
 thiserror = "2"
+snow = "0.10"
 cockpit-proto = { path = "crates/cockpit-proto" }
 cockpit-ui = { path = "crates/cockpit-ui" }
 objc2 = "0.6"

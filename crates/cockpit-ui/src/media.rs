@@ -4,6 +4,7 @@ use crate::canvas::{Canvas, Rect};
 use crate::dashboard::{Cue, Press};
 use crate::font::Face;
 use crate::format::clock;
+use crate::slider::{Slider, SliderTouch};
 use crate::system::percent;
 use crate::theme::{AMBER, MUTED, PANEL, PRESSED, RAISED, RED, TEAL, TEXT};
 
@@ -15,8 +16,7 @@ const PROGRESS: Rect = Rect::new(LEFT, 176.0, WIDTH, 6.0);
 const BUTTONS_Y: f32 = 222.0;
 const MIXER_Y: f32 = 310.0;
 const MIXER_HEIGHT: f32 = 90.0;
-const SEND_INTERVAL: f64 = 0.08;
-const HOLD: f64 = 1.2;
+const JUMP: f64 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -24,17 +24,21 @@ pub enum Control {
     Level(Channel),
 }
 
-pub struct SliderTouch {
-    control: Control,
-    value: f32,
-    sent_at: f64,
+#[derive(Clone, Copy)]
+enum Transport {
+    Send(MediaCommand),
+    Jump(f64),
 }
 
-struct Held {
-    control: Control,
-    value: f32,
-    until: f64,
-}
+const TRANSPORT: [Transport; 7] = [
+    Transport::Send(MediaCommand::Shuffle),
+    Transport::Send(MediaCommand::Previous),
+    Transport::Jump(-JUMP),
+    Transport::Send(MediaCommand::Toggle),
+    Transport::Jump(JUMP),
+    Transport::Send(MediaCommand::Next),
+    Transport::Send(MediaCommand::Repeat),
+];
 
 #[derive(Default)]
 pub struct MediaPage {
@@ -42,11 +46,11 @@ pub struct MediaPage {
     received_at: f64,
     audio: Audio,
     has_artwork: bool,
-    held: Option<Held>,
+    slider: Slider<Control>,
 }
 
 fn transport(index: usize) -> Rect {
-    Rect::new(LEFT + index as f32 * 84.0, BUTTONS_Y, 76.0, 60.0)
+    Rect::new(LEFT + index as f32 * 61.7, BUTTONS_Y, 57.5, 60.0)
 }
 
 fn mixer(channel: Channel) -> Rect {
@@ -96,14 +100,12 @@ impl MediaPage {
         }
     }
 
-    fn held(&self, control: Control, now: f64) -> Option<f32> {
-        self.held
-            .as_ref()
-            .filter(|held| held.control == control && held.until > now)
-            .map(|held| held.value)
+    fn position(&self, media: &Media, now: f64) -> f64 {
+        let since = if media.playing { now - self.received_at } else { 0.0 };
+        (media.elapsed + since * f64::from(media.rate)).clamp(0.0, media.duration.max(0.0))
     }
 
-    pub fn begin(&self, x: f32, y: f32) -> Option<SliderTouch> {
+    pub fn begin(&self, x: f32, y: f32) -> Option<SliderTouch<Control>> {
         let seekable = self.media.as_ref().is_some_and(|media| media.duration > 0.0);
         let on_progress = Rect::new(LEFT, PROGRESS.y - 16.0, WIDTH, 38.0).contains(x, y);
         let control = if seekable && on_progress {
@@ -114,20 +116,18 @@ impl MediaPage {
             })?;
             Control::Level(channel)
         };
-        Some(SliderTouch { control, value: 0.0, sent_at: 0.0 })
+        Some(SliderTouch::new(control))
     }
 
     pub fn drag(
         &mut self,
-        touch: &mut SliderTouch,
+        touch: &mut SliderTouch<Control>,
         x: f32,
         now: f64,
         last: bool,
         outbox: &mut Vec<ToMac>,
     ) {
-        let area = track(touch.control);
-        touch.value = ((x - area.x) / area.w).clamp(0.0, 1.0);
-        self.held = Some(Held { control: touch.control, value: touch.value, until: now + HOLD });
+        let due = self.slider.drag(touch, track(touch.control), x, now, last);
         match touch.control {
             Control::Seek if last => {
                 if let Some(media) = &self.media {
@@ -135,15 +135,14 @@ impl MediaPage {
                     outbox.push(ToMac::Media(MediaCommand::Seek(seconds)));
                 }
             }
-            Control::Level(channel) if last || now - touch.sent_at >= SEND_INTERVAL => {
-                touch.sent_at = now;
+            Control::Level(channel) if due => {
                 outbox.push(ToMac::SetLevel { channel, level: touch.value });
             }
             _ => {}
         }
     }
 
-    pub fn tap(&mut self, x: f32, y: f32, outbox: &mut Vec<ToMac>) -> Option<Cue> {
+    pub fn tap(&mut self, x: f32, y: f32, now: f64, outbox: &mut Vec<ToMac>) -> Option<Cue> {
         for channel in [Channel::Output, Channel::Input] {
             if let Some(muted) = self.device(channel).muted
                 && mute_button(channel).contains(x, y)
@@ -152,11 +151,22 @@ impl MediaPage {
                 return Some(Cue::Tap);
             }
         }
+        let position = self.position(self.media.as_ref()?, now);
         let media = self.media.as_mut()?;
-        let index = (0..3).find(|&index| transport(index).contains(x, y))?;
-        let command = [MediaCommand::Previous, MediaCommand::Toggle, MediaCommand::Next][index];
+        let index = (0..TRANSPORT.len()).find(|&index| transport(index).contains(x, y))?;
+        let command = match TRANSPORT[index] {
+            Transport::Send(command) => command,
+            Transport::Jump(_) if media.duration <= 0.0 => return None,
+            Transport::Jump(seconds) => {
+                media.elapsed = (position + seconds).clamp(0.0, media.duration);
+                self.received_at = now;
+                MediaCommand::Seek(media.elapsed)
+            }
+        };
         if command == MediaCommand::Toggle {
+            media.elapsed = position;
             media.playing = !media.playing;
+            self.received_at = now;
         }
         outbox.push(ToMac::Media(command));
         Some(Cue::Tap)
@@ -191,33 +201,27 @@ impl MediaPage {
         }
         canvas.text_fitted(Face::Body, LEFT, baseline - 3.0, WIDTH, MUTED, &media.artist);
 
-        if media.duration > 0.0 {
-            let since = if media.playing { now - self.received_at } else { 0.0 };
-            let elapsed = (media.elapsed + since * f64::from(media.rate)).min(media.duration);
-            let held = self.held(Control::Seek, now);
-            let position = held.unwrap_or((elapsed / media.duration) as f32).clamp(0.0, 1.0);
-            canvas.rounded(PROGRESS, 3.0, RAISED);
-            canvas.rounded(Rect { w: PROGRESS.w * position, ..PROGRESS }, 3.0, AMBER);
-            let knob = PROGRESS.x + PROGRESS.w * position;
-            canvas.rounded(Rect::new(knob - 6.0, PROGRESS.y - 3.0, 12.0, 12.0), 6.0, TEXT);
-            let shown = clock(f64::from(position) * media.duration);
-            canvas.text(Face::Small, LEFT, PROGRESS.y + 24.0, MUTED, &shown);
-            let total = clock(media.duration);
-            canvas.text_right(Face::Small, LEFT + WIDTH, PROGRESS.y + 24.0, MUTED, &total);
-        }
-        for index in 0..3 {
+        let held = self.slider.value(Control::Seek, now);
+        draw_progress(canvas, PROGRESS, self.position(media, now), media.duration, held);
+        for (index, action) in TRANSPORT.into_iter().enumerate() {
             let area = transport(index);
             canvas.rounded(area, 8.0, if press.is_on(area) { PRESSED } else { RAISED });
-        }
-        draw_skip(canvas, transport(0), -1.0);
-        draw_skip(canvas, transport(2), 1.0);
-        let area = transport(1);
-        let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
-        if media.playing {
-            canvas.rounded(Rect::new(x - 9.0, y - 11.0, 6.0, 22.0), 1.5, TEXT);
-            canvas.rounded(Rect::new(x + 3.0, y - 11.0, 6.0, 22.0), 1.5, TEXT);
-        } else {
-            canvas.triangle([x - 8.0, y - 12.0], [x + 13.0, y], [x - 8.0, y + 12.0], TEXT);
+            let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0 + 5.0);
+            match action {
+                Transport::Send(MediaCommand::Previous) => draw_skip(canvas, area, -1.0),
+                Transport::Send(MediaCommand::Next) => draw_skip(canvas, area, 1.0),
+                Transport::Send(MediaCommand::Shuffle) => {
+                    canvas.text_centered(Face::Small, x, y, TEXT, "Shuffle");
+                }
+                Transport::Send(MediaCommand::Repeat) => {
+                    canvas.text_centered(Face::Small, x, y, TEXT, "Repeat");
+                }
+                Transport::Send(_) => draw_playback(canvas, area, media.playing),
+                Transport::Jump(seconds) => {
+                    let color = if media.duration > 0.0 { TEXT } else { MUTED };
+                    canvas.text_centered(Face::Body, x, y, color, &format!("{seconds:+.0} s"));
+                }
+            }
         }
     }
 
@@ -252,12 +256,42 @@ impl MediaPage {
             canvas.text(Face::Small, track.x, track.y + 14.0, MUTED, note);
             return;
         };
-        let level = self.held(Control::Level(channel), now).unwrap_or(level);
+        let level = self.slider.value(Control::Level(channel), now).unwrap_or(level);
         let color = if device.muted == Some(true) { MUTED } else { TEAL };
         canvas.rounded(track, 6.0, RAISED);
         canvas.rounded(Rect { w: track.w * level, ..track }, 6.0, color.alpha(0.55));
         let right = track.x + track.w - 8.0;
         canvas.text_right(Face::Body, right, track.y + 16.0, TEXT, &percent(level));
+    }
+}
+
+pub fn draw_progress(
+    canvas: &mut Canvas,
+    area: Rect,
+    elapsed: f64,
+    duration: f64,
+    held: Option<f32>,
+) {
+    if duration <= 0.0 {
+        return;
+    }
+    let position = held.unwrap_or((elapsed / duration) as f32).clamp(0.0, 1.0);
+    canvas.rounded(area, 3.0, RAISED);
+    canvas.rounded(Rect { w: area.w * position, ..area }, 3.0, AMBER);
+    let knob = area.x + area.w * position;
+    canvas.rounded(Rect::new(knob - 6.0, area.y - 3.0, 12.0, 12.0), 6.0, TEXT);
+    let shown = clock(f64::from(position) * duration);
+    canvas.text(Face::Small, area.x, area.y + 24.0, MUTED, &shown);
+    canvas.text_right(Face::Small, area.x + area.w, area.y + 24.0, MUTED, &clock(duration));
+}
+
+pub fn draw_playback(canvas: &mut Canvas, area: Rect, playing: bool) {
+    let (x, y) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    if playing {
+        canvas.rounded(Rect::new(x - 9.0, y - 11.0, 6.0, 22.0), 1.5, TEXT);
+        canvas.rounded(Rect::new(x + 3.0, y - 11.0, 6.0, 22.0), 1.5, TEXT);
+    } else {
+        canvas.triangle([x - 8.0, y - 12.0], [x + 13.0, y], [x - 8.0, y + 12.0], TEXT);
     }
 }
 
@@ -272,7 +306,7 @@ fn draw_skip(canvas: &mut Canvas, area: Rect, direction: f32) {
     canvas.rounded(Rect::new(bar - 1.5, y - 9.0, 3.0, 18.0), 1.0, TEXT);
 }
 
-fn wrap<'a>(
+pub fn wrap<'a>(
     canvas: &Canvas,
     face: Face,
     text: &'a str,

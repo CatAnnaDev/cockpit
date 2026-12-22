@@ -8,8 +8,10 @@ mod lamps;
 mod macros;
 mod media;
 mod renderer;
+mod slider;
 mod system;
 mod theme;
+mod web;
 
 pub use canvas::Canvas;
 pub use dashboard::{Cue, Dashboard, Touch, TouchPhase};
