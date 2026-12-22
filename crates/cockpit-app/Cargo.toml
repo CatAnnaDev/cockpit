@@ -1,0 +1,14 @@
+[package]
+name = "cockpit-app"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+cockpit-proto.workspace = true
+cockpit-ui.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-metal.workspace = true
+objc2-quartz-core.workspace = true
+objc2-core-foundation.workspace = true
+objc2-ui-kit.workspace = true

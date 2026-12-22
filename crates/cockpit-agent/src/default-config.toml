@@ -1,0 +1,98 @@
+lamp_alert_on_failed_build = true
+
+actions = [
+    { label = "Lock", system = "lock" },
+    { label = "Display off", system = "display-off" },
+    { label = "Sleep", system = "sleep" },
+    { label = "Screenshot", keys = "cmd+shift+3" },
+    { label = "Downloads", run = "open ~/Downloads" },
+]
+
+[[profiles]]
+name = "Shortcuts"
+buttons = [
+    { label = "Copy", keys = "cmd+c" },
+    { label = "Paste", keys = "cmd+v" },
+    { label = "Undo", keys = "cmd+z" },
+    { label = "Save", keys = "cmd+s" },
+    { label = "Spotlight", keys = "cmd+space" },
+    { label = "Mission Control", keys = "ctrl+up" },
+    { label = "Left space", keys = "ctrl+left" },
+    { label = "Right space", keys = "ctrl+right" },
+]
+
+[[profiles]]
+name = "Terminal"
+apps = ["com.superlogical.rex", "com.mitchellh.ghostty", "com.github.wez.wezterm", "net.kovidgoyal.kitty"]
+buttons = [
+    { label = "New tab", keys = "cmd+t" },
+    { label = "New window", keys = "cmd+n" },
+    { label = "Copy", keys = "cmd+c" },
+    { label = "Paste", keys = "cmd+v" },
+    { label = "Interrupt", keys = "ctrl+c" },
+    { label = "Clear", keys = "ctrl+l" },
+    { label = "History", keys = "ctrl+r" },
+    { label = "Enter", keys = "enter" },
+]
+
+[[profiles]]
+name = "Safari"
+apps = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+buttons = [
+    { label = "New tab", keys = "cmd+t" },
+    { label = "Reopen tab", keys = "cmd+shift+t" },
+    { label = "Reload", keys = "cmd+r" },
+    { label = "Address", keys = "cmd+l" },
+    { label = "Back", keys = "cmd+left" },
+    { label = "Forward", keys = "cmd+right" },
+    { label = "Find", keys = "cmd+f" },
+    { label = "Private window", keys = "cmd+shift+n" },
+]
+
+[[profiles]]
+name = "Discord"
+apps = ["com.hnc.Discord"]
+buttons = [
+    { label = "Mic", keys = "cmd+shift+m" },
+    { label = "Deafen", keys = "cmd+shift+d" },
+    { label = "Go to", keys = "cmd+k" },
+    { label = "Mark read", keys = "escape" },
+]
+
+[[profiles]]
+name = "RustRover"
+apps = ["com.jetbrains.rustrover"]
+buttons = [
+    { label = "Run", keys = "ctrl+r" },
+    { label = "Debug", keys = "ctrl+d" },
+    { label = "Build", keys = "cmd+f9" },
+    { label = "Stop", keys = "cmd+f2" },
+    { label = "Format", keys = "cmd+alt+l" },
+    { label = "Rename", keys = "shift+f6" },
+    { label = "Search all", keys = "cmd+shift+f" },
+    { label = "Terminal", keys = "alt+f12" },
+]
+
+[[profiles]]
+name = "VS Code"
+apps = ["com.microsoft.VSCode"]
+buttons = [
+    { label = "Commands", keys = "cmd+shift+p" },
+    { label = "File", keys = "cmd+p" },
+    { label = "Build", keys = "cmd+shift+b" },
+    { label = "Run", keys = "f5" },
+    { label = "Search all", keys = "cmd+shift+f" },
+    { label = "Sidebar", keys = "cmd+b" },
+    { label = "Save", keys = "cmd+s" },
+    { label = "Rename", keys = "f2" },
+]
+
+[[profiles]]
+name = "Xcode"
+apps = ["com.apple.dt.Xcode"]
+buttons = [
+    { label = "Run", keys = "cmd+r" },
+    { label = "Build", keys = "cmd+b" },
+    { label = "Test", keys = "cmd+u" },
+    { label = "Stop", keys = "cmd+." },
+]

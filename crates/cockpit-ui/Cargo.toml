@@ -1,0 +1,13 @@
+[package]
+name = "cockpit-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cockpit-proto.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-metal.workspace = true
+
+[dev-dependencies]
+png = "0.17"

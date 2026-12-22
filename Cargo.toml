@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-agent", "crates/cockpit-ui", "crates/cockpit-app", "crates/cockpit-launcher"]
+default-members = ["crates/wiz-proto", "crates/wiz-net", "crates/cockpit-proto", "crates/cockpit-agent", "crates/cockpit-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+wiz-proto = { path = "crates/wiz-proto" }
+wiz-net = { path = "crates/wiz-net" }
+serde_json = "1"
+thiserror = "2"
+cockpit-proto = { path = "crates/cockpit-proto" }
+cockpit-ui = { path = "crates/cockpit-ui" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-foundation = "0.3"
+objc2-ui-kit = "0.3"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
